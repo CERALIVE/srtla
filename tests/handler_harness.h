@@ -54,10 +54,17 @@ extern "C" {
 
 namespace srtla::test {
 
-// 127.0.0.1:<port>, port 0 => kernel-assigned ephemeral.
-inline struct sockaddr_storage loopback_addr(uint16_t port) {
+// 127.0.0.1:<port> or [::1]:<port>; 0 requests an ephemeral port.
+inline struct sockaddr_storage loopback_addr(uint16_t port, int family = AF_INET) {
     struct sockaddr_storage ss;
     std::memset(&ss, 0, sizeof(ss));
+    if (family == AF_INET6) {
+        auto *in = reinterpret_cast<struct sockaddr_in6 *>(&ss);
+        in->sin6_family = AF_INET6;
+        in->sin6_addr = in6addr_loopback;
+        in->sin6_port = htons(port);
+        return ss;
+    }
     auto *in = reinterpret_cast<struct sockaddr_in *>(&ss);
     in->sin_family = AF_INET;
     in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -98,16 +105,18 @@ inline std::array<uint8_t, SRTLA_ID_LEN> extract_full_id(const std::vector<uint8
 class Client {
 public:
     explicit Client(const struct sockaddr_storage &recv_addr) {
-        fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+        const int family = recv_addr.ss_family;
+        const socklen_t length = family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
+        fd_ = ::socket(family, SOCK_DGRAM, 0);
         if (fd_ < 0) {
             throw std::runtime_error("Client: socket() failed");
         }
-        struct sockaddr_storage bind_ss = loopback_addr(0);
-        if (::bind(fd_, reinterpret_cast<struct sockaddr *>(&bind_ss), sizeof(struct sockaddr_in)) != 0) {
+        struct sockaddr_storage bind_ss = loopback_addr(0, family);
+        if (::bind(fd_, reinterpret_cast<struct sockaddr *>(&bind_ss), length) != 0) {
             ::close(fd_);
             throw std::runtime_error("Client: bind() failed");
         }
-        if (::connect(fd_, reinterpret_cast<const struct sockaddr *>(&recv_addr), sizeof(struct sockaddr_in)) != 0) {
+        if (::connect(fd_, reinterpret_cast<const struct sockaddr *>(&recv_addr), length) != 0) {
             ::close(fd_);
             throw std::runtime_error("Client: connect() failed");
         }
@@ -189,17 +198,31 @@ private:
 // path, which the registration and keepalive tests never reach.
 class HandlerHarness {
 public:
-    HandlerHarness() {
-        recv_sock_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+    explicit HandlerHarness(int family = AF_INET) {
+        recv_sock_ = ::socket(family, SOCK_DGRAM, 0);
         if (recv_sock_ < 0) {
             throw std::runtime_error("HandlerHarness: socket() failed");
         }
-        struct sockaddr_storage bind_ss = loopback_addr(0);
-        if (::bind(recv_sock_, reinterpret_cast<struct sockaddr *>(&bind_ss), sizeof(struct sockaddr_in)) != 0) {
+        struct sockaddr_storage bind_ss = loopback_addr(0, family);
+        if (family == AF_INET6) {
+            // One socket needs [::] to receive both ::1 and mapped IPv4.
+            // Restrict it to the loopback device before binding the wildcard.
+            if (::setsockopt(recv_sock_, SOL_SOCKET, SO_BINDTODEVICE, "lo", sizeof("lo")) != 0) {
+                ::close(recv_sock_);
+                throw std::runtime_error("HandlerHarness: SO_BINDTODEVICE lo failed");
+            }
+            const int v6_only = 0;
+            if (::setsockopt(recv_sock_, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only)) != 0) {
+                ::close(recv_sock_);
+                throw std::runtime_error("HandlerHarness: IPV6_V6ONLY=0 failed");
+            }
+            reinterpret_cast<sockaddr_in6 *>(&bind_ss)->sin6_addr = in6addr_any;
+        }
+        socklen_t al = family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
+        if (::bind(recv_sock_, reinterpret_cast<struct sockaddr *>(&bind_ss), al) != 0) {
             ::close(recv_sock_);
             throw std::runtime_error("HandlerHarness: bind() failed");
         }
-        socklen_t al = sizeof(struct sockaddr_in);
         std::memset(&recv_addr_, 0, sizeof(recv_addr_));
         if (::getsockname(recv_sock_, reinterpret_cast<struct sockaddr *>(&recv_addr_), &al) != 0) {
             ::close(recv_sock_);
@@ -237,7 +260,13 @@ public:
         return total;
     }
 
-    Client make_client() { return Client(recv_addr_); }
+    Client make_client(int family = AF_INET) {
+        if (recv_addr_.ss_family == AF_INET) {
+            return Client(recv_addr_);
+        }
+        const auto *bound = reinterpret_cast<const sockaddr_in6 *>(&recv_addr_);
+        return Client(loopback_addr(ntohs(bound->sin6_port), family));
+    }
 
     connection::ConnectionRegistry &registry() { return registry_; }
     const struct sockaddr_storage &recv_addr() const { return recv_addr_; }
