@@ -74,6 +74,8 @@ Tests compile against upstream `src/` **unmodified**. A test that needs a fork-o
 is dropped, and the drop list with the reason for each is a comment block at the end
 of `tests/CMakeLists.txt`. Do not "fix" one of those by growing `src/`.
 
+Native dual-stack registration tests: `ctest -R DualStack` (one `[::]` listener, restricted to `lo`).
+
 ## CI
 
 | Workflow | Jobs | Notes |

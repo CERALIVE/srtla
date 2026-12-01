@@ -278,6 +278,11 @@ cmake -B build && cmake --build build && ctest --test-dir build --output-on-fail
 `-DSRTLA_BUILD_TESTS=OFF` skips them. `-DBUILD_COMPAT_TESTS=ON` additionally builds the
 compat instruments (`srt-sink`, `ext-ka-probe`) under `tests/compat/`.
 
+Run `ctest --test-dir build -R '^DualStackRegistration[.]' --output-on-failure`
+for the native registration tests. They use one Linux IPv6 UDP listener bound to
+`[::]` on the `lo` device only, with clients on `127.0.0.1` and `::1`. The expiry
+case advances the receiver's existing cleanup timestamp without sleeping.
+
 ### Compatibility harness
 
 `tests/compat/` is a Docker-based interop matrix that runs this receiver against the

@@ -95,6 +95,9 @@ target_compile_features(test_registration_handshake PRIVATE cxx_std_17)
 target_compile_options(test_registration_handshake PRIVATE -Wall -Wextra)
 gtest_discover_tests(test_registration_handshake TEST_PREFIX "registration.")
 
+srtla_add_test(test_dualstack_registration test_dualstack_registration.cpp)
+target_link_libraries(test_dualstack_registration PRIVATE rec_obj common_obj)
+
 # NOTE — tests DROPPED on the upstream base because they only compile against
 # fork-only seams in src/, and src/ stays byte-identical to upstream b8359bc:
 #   test_auth_rate_limiter  -> AuthRateLimiter::tracked_entry_count()
