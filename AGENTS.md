@@ -69,11 +69,12 @@ python3 tests/compat/lib/ab-verdict.py --selftest
 builds `srt-sink` and `ext-ka-probe` for the compat scenarios. The receiver sources are
 CRLF; generate patches against them with byte I/O or you get a whole-file diff.
 
-Tests compile against upstream `src/` **unmodified**. A test that needs a fork-only seam
-(fake clock injection, identity hooks, the C sender's decision logic, sender telemetry)
-is dropped, and the drop list with the reason for each is a comment block at the end
-of `tests/CMakeLists.txt`. Do not "fix" one of those by growing `src/`.
+Tests compile against **unmodified** upstream `src/`. Drop tests needing fork-only seams
+(fake clock injection, identity hooks, C sender decision logic, sender telemetry).
+The final comment block in `tests/CMakeLists.txt` lists each drop and why.
+Do not add those seams to `src/`.
 
+Dual-stack registration: `tests/test_dualstack_registration.cpp`.
 
 ## CI
 
