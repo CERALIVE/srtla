@@ -21,26 +21,19 @@ C++ SRTLA bonding **receiver** (`srtla_rec`). It accepts a sender's bonded uplin
 reassembles the SRT stream and forwards it to a downstream SRT listener (in our stack,
 `irl-srt-server`). The device-side sender is **not** this repo: it is the Rust
 [`srtla-send-rs`](https://github.com/CERALIVE/srtla-send-rs). This repo is
-**receiver-only, release-free, and source-byte-identical to upstream.**
+**receiver-only and release-free.**
 
-What CERALIVE adds, and nothing else:
+The CERALIVE layer:
 
-- `CMakeLists.txt`: `install(TARGETS srtla_rec …)` only, `add_subdirectory(tests)`,
-  the `BUILD_COMPAT_TESTS` option.
+- `CMakeLists.txt`: receiver-only install, `SRTLA_BUILD_TESTS` and `BUILD_COMPAT_TESTS`.
 - `tests/`: the GTest handler harness and the compat/A-B harness (`tests/compat/`).
-- `.github/`: `build-check.yml`, `static-analysis.yml`, `compat-matrix.yml`,
-  `.github/actions/compat-build`, plus upstream's own `build-and-push.yml` untouched.
+- `.github/`: CI checks, the gated image publisher, and the `compat-build` exception.
 - `docs/`: receiver docs and the historical ADR-002; `.clang-tidy`.
 
 ## UPSTREAM RELATIONSHIP
 
-Fork base: upstream `b8359bc80ce99ac4fc8f603cfa455cdd0a0a4241`, which is also the
-last-merged upstream SHA; the next sync's merge base is computed from it. The invariant
-that every PR must keep:
-
-```bash
-git diff --stat b8359bc80ce99ac4fc8f603cfa455cdd0a0a4241..HEAD -- src/   # prints nothing
-```
+Keep `src/` unchanged in non-sync PRs. See [engineering docs](docs/agents/README.md)
+for the fork base, last merged upstream commit, and the two inherited exceptions.
 
 Only one permanent remote, `origin` (`CERALIVE/srtla`). Upstream is a **transient**
 remote named `irlserver`: add, fetch with an explicit refspec, pin-verify the SHA, merge
@@ -69,7 +62,7 @@ python3 tests/compat/lib/ab-verdict.py --selftest
 builds `srt-sink` and `ext-ka-probe` for the compat scenarios. The receiver sources are
 CRLF; generate patches against them with byte I/O or you get a whole-file diff.
 
-Tests compile against **unmodified** upstream `src/`. Drop tests needing fork-only seams
+Tests compile against the checked-in `src/`. Drop tests needing fork-only seams
 (fake clock injection, identity hooks, C sender decision logic, sender telemetry).
 The final comment block in `tests/CMakeLists.txt` lists each drop and why.
 Do not add those seams to `src/`.
@@ -83,11 +76,10 @@ Dual-stack registration: `tests/test_dualstack_registration.cpp`.
 | `build-check.yml` | AMD64 + ARM64 build, `ctest`, `Verify receiver-only install` | bounded ccache, revision-keyed |
 | `static-analysis.yml` | `clang-tidy` (runs both contract scripts first), `test` | `-DSRTLA_BUILD_TESTS=OFF` for tidy |
 | `compat-matrix.yml` | `harness-selftest`, `hosted-jitter`, `generate-matrix`, `compat-blocking` + gate, `compat-informational` + gate, `pcap-replay`, `upstream-drift` | matrix generated from `matrix.yaml` |
-| `build-and-push.yml` | GHCR `ghcr.io/ceralive/srtla:<sha>` + `:latest` on push to `main` | upstream's file, byte-identical |
+| `build-and-push.yml` | main push or manual dispatch | requires green Build Check and Static Analysis jobs on a `main` push of the exact SHA |
 
 The canonical and default branch is `main`; the former canonical history is retained
-on `legacy`. All three gate workflows filter pushes and pull requests to `[main]`.
-There is no `ci.yml`: the build gate is `build-check.yml` (display name `Build Check`).
+on `legacy`. The gate workflows filter pushes and PRs to `main`.
 `tests/workflow-contracts.sh` asserts
 the workflow shapes (ccache bound and keys, permissions, job graph, the hosted-jitter
 provenance pins); the negative script mutates each assertion and requires it to fail.
@@ -145,7 +137,7 @@ only that section.
 
 ## ANTI-PATTERNS
 
-- **No edits to `src/`.** The byte-identity check above is the PR gate. Ports of
+- **No fork-local edits to `src/`.** Ports of
   receiver behaviour go upstream or into `tests/compat/patches/`.
 - **No releases.** No `v*` tags, no GitHub releases, no `.deb`, no tarballs, no
   checksum files, no `publish-*` workflow. Consumers build from a git ref. Do not bump

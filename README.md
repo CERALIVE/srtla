@@ -227,10 +227,11 @@ srtla_rec creates information files about active connections under `/tmp/srtla-g
 ## CERALIVE layer
 
 This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
-[irlserver/srtla](https://github.com/irlserver/srtla). Everything above this section is
-upstream's README, unchanged. `src/` is byte-identical to the upstream commit the fork
-sits on; CERALIVE adds only the build policy, CI and test layer described here. See
-[`AGENTS.md`](AGENTS.md) for the maintainer contract.
+[irlserver/srtla](https://github.com/irlserver/srtla). The README outside this
+section is unchanged from the last merged upstream commit. See
+[upstream provenance](docs/agents/upstream-provenance.md) for that commit and the
+two inherited source differences, and [`AGENTS.md`](AGENTS.md) for the maintainer
+contract.
 
 ### Receiver only
 
@@ -257,10 +258,11 @@ cmake --build build
 cmake --install build --prefix /usr/local   # installs bin/srtla_rec only
 ```
 
-Upstream's `build-and-push.yml` is kept as-is: a push to `main` publishes
-`ghcr.io/ceralive/srtla:<sha>` and `:latest`, which is the one prebuilt form of the
-receiver. Server images that want the receiver either pull that image or compile it at
-image-build time from a pinned ref. There is nothing else to fetch.
+`build-and-push.yml` publishes `ghcr.io/ceralive/srtla:<sha>` only after all Build
+Check and Static Analysis jobs pass on a `main` push of that exact commit. Manual
+publishes require the same evidence, and only `main` updates `:latest`. Pull
+requests do not publish. Server images can pull the prebuilt receiver image or
+compile from a pinned ref.
 
 `project(srtla_rec VERSION 1.0.0)` in `CMakeLists.txt` stays exactly upstream's. Nothing
 is released, so there is nothing to bump.
@@ -268,7 +270,7 @@ is released, so there is nothing to bump.
 ### Test harness
 
 Unit and handler tests live in `tests/` (GoogleTest, fetched by CMake). They compile
-against the unmodified upstream `src/`; a test that would need a fork-only seam is not
+against the checked-in `src/`; a test that would need a fork-only seam is not
 ported, and the drop list sits at the end of `tests/CMakeLists.txt`.
 
 ```bash
@@ -316,7 +318,7 @@ positive `total_size` progress. A publisher without progress fails within the
 [`docs/BENCHMARK-HARNESSES.md`](docs/BENCHMARK-HARNESSES.md).
 
 `main` is the canonical and default branch; `legacy` preserves the former canonical
-history. The build gate is named **Build Check** (`build-check.yml`), not `ci.yml`.
+history. The build gate is **Build Check** (`build-check.yml`).
 H1 retains per-run media-check verdicts and manifests instead of media, with a named low-disk preflight; see [`docs/BENCHMARK-HARNESSES.md`](docs/BENCHMARK-HARNESSES.md).
 H1 calibration requests the production receiver's 104857600-byte socket buffer in both directions.
 H1 keeps rule v1 as the default. Set `"rule": "v2"` in fixture or real-host JSON
@@ -329,7 +331,7 @@ the distinct rule version and hash. See [`docs/BENCHMARK-HARNESSES.md`](docs/BEN
 | `build-check.yml` | push / PR to `main` | AMD64 + ARM64 build, `ctest`, receiver-only install |
 | `static-analysis.yml` | push / PR to `main` | `clang-tidy`, the workflow-contract scripts, a test lane |
 | `compat-matrix.yml` | push / PR to `main` / weekly | harness self-test, blocking + informational pairs, pcap replay, upstream drift |
-| `build-and-push.yml` | push to `main` | upstream's GHCR image |
+| `build-and-push.yml` | push to `main` / manual | wait for both same-commit checks before publishing the GHCR image |
 
 `tests/workflow-contracts.sh` pins the shape of the workflows (ccache bounds, permission
 scopes, job graph); `tests/workflow-contracts-negative.sh` proves those assertions bite.

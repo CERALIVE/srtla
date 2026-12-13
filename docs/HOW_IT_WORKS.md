@@ -25,8 +25,9 @@ SRTLA (SRT Link Aggregation) sits between an SRT encoder and an SRT server and b
 multiple network connections to increase bandwidth and reliability.
 
 This repo is CERALIVE's hard fork of [irlserver/srtla](https://github.com/irlserver/srtla),
-itself descended from [BELABOX/srtla](https://github.com/BELABOX/srtla). The receiver
-source is byte-identical to upstream; CERALIVE adds only build policy, CI and tests.
+itself descended from [BELABOX/srtla](https://github.com/BELABOX/srtla). The
+[upstream provenance record](agents/upstream-provenance.md) lists the upstream
+baseline and the two inherited source differences.
 The sender side of the pair is the Rust
 [srtla-send-rs](https://github.com/CERALIVE/srtla-send-rs).
 
