@@ -1,0 +1,7 @@
+name: Require publication checks
+description: Wait for successful main-branch checks for the exact image commit.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/check.py"

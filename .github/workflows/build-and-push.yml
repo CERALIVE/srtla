@@ -6,11 +6,19 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-docker-image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       packages: write
 
     # Defaults publish to GHCR under this repository's own name. To push
@@ -24,6 +32,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require successful checks for this commit
+        uses: ./.github/actions/require-publication-checks
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Resolve image reference and tags
         # Docker refs must be lowercase; org and repo names need not be.

@@ -28,8 +28,7 @@ What CERALIVE adds, and nothing else:
 - `CMakeLists.txt`: `install(TARGETS srtla_rec …)` only, `add_subdirectory(tests)`,
   the `BUILD_COMPAT_TESTS` option.
 - `tests/`: the GTest handler harness and the compat/A-B harness (`tests/compat/`).
-- `.github/`: `build-check.yml`, `static-analysis.yml`, `compat-matrix.yml`,
-  `.github/actions/compat-build`, plus upstream's own `build-and-push.yml` untouched.
+- `.github/`: CI checks, the gated image publisher, and the `compat-build` exception.
 - `docs/`: receiver docs and the historical ADR-002; `.clang-tidy`.
 
 ## UPSTREAM RELATIONSHIP
@@ -83,11 +82,10 @@ Dual-stack registration: `tests/test_dualstack_registration.cpp`.
 | `build-check.yml` | AMD64 + ARM64 build, `ctest`, `Verify receiver-only install` | bounded ccache, revision-keyed |
 | `static-analysis.yml` | `clang-tidy` (runs both contract scripts first), `test` | `-DSRTLA_BUILD_TESTS=OFF` for tidy |
 | `compat-matrix.yml` | `harness-selftest`, `hosted-jitter`, `generate-matrix`, `compat-blocking` + gate, `compat-informational` + gate, `pcap-replay`, `upstream-drift` | matrix generated from `matrix.yaml` |
-| `build-and-push.yml` | GHCR `ghcr.io/ceralive/srtla:<sha>` + `:latest` on push to `main` | upstream's file, byte-identical |
+| `build-and-push.yml` | main push or manual dispatch | requires green Build Check and Static Analysis jobs on a `main` push of the exact SHA |
 
 The canonical and default branch is `main`; the former canonical history is retained
-on `legacy`. All three gate workflows filter pushes and pull requests to `[main]`.
-There is no `ci.yml`: the build gate is `build-check.yml` (display name `Build Check`).
+on `legacy`. The gate workflows filter pushes and PRs to `main`.
 `tests/workflow-contracts.sh` asserts
 the workflow shapes (ccache bound and keys, permissions, job graph, the hosted-jitter
 provenance pins); the negative script mutates each assertion and requires it to fail.

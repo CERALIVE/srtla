@@ -37,9 +37,7 @@ jobs:
           tests/workflow-contracts.sh
           tests/workflow-contracts-negative.sh
 
-      # No CMake lint target: CMakeLists.txt stays upstream-identical apart from
-      # the receiver-only install line, so clang-tidy is driven off the exported
-      # compilation database instead.
+      # There is no CMake lint target; use the exported compilation database.
       - name: Configure CMake
         run: cmake -B build -DSRTLA_BUILD_TESTS=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
