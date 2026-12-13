@@ -21,25 +21,19 @@ C++ SRTLA bonding **receiver** (`srtla_rec`). It accepts a sender's bonded uplin
 reassembles the SRT stream and forwards it to a downstream SRT listener (in our stack,
 `irl-srt-server`). The device-side sender is **not** this repo: it is the Rust
 [`srtla-send-rs`](https://github.com/CERALIVE/srtla-send-rs). This repo is
-**receiver-only, release-free, and source-byte-identical to upstream.**
+**receiver-only and release-free.**
 
-What CERALIVE adds, and nothing else:
+The CERALIVE layer:
 
-- `CMakeLists.txt`: `install(TARGETS srtla_rec …)` only, `add_subdirectory(tests)`,
-  the `BUILD_COMPAT_TESTS` option.
+- `CMakeLists.txt`: receiver-only install, `SRTLA_BUILD_TESTS` and `BUILD_COMPAT_TESTS`.
 - `tests/`: the GTest handler harness and the compat/A-B harness (`tests/compat/`).
 - `.github/`: CI checks, the gated image publisher, and the `compat-build` exception.
 - `docs/`: receiver docs and the historical ADR-002; `.clang-tidy`.
 
 ## UPSTREAM RELATIONSHIP
 
-Fork base: upstream `b8359bc80ce99ac4fc8f603cfa455cdd0a0a4241`, which is also the
-last-merged upstream SHA; the next sync's merge base is computed from it. The invariant
-that every PR must keep:
-
-```bash
-git diff --stat b8359bc80ce99ac4fc8f603cfa455cdd0a0a4241..HEAD -- src/   # prints nothing
-```
+Keep `src/` unchanged in non-sync PRs. See [engineering docs](docs/agents/README.md)
+for the fork base, last merged upstream commit, and the two inherited exceptions.
 
 Only one permanent remote, `origin` (`CERALIVE/srtla`). Upstream is a **transient**
 remote named `irlserver`: add, fetch with an explicit refspec, pin-verify the SHA, merge
@@ -68,7 +62,7 @@ python3 tests/compat/lib/ab-verdict.py --selftest
 builds `srt-sink` and `ext-ka-probe` for the compat scenarios. The receiver sources are
 CRLF; generate patches against them with byte I/O or you get a whole-file diff.
 
-Tests compile against **unmodified** upstream `src/`. Drop tests needing fork-only seams
+Tests compile against the checked-in `src/`. Drop tests needing fork-only seams
 (fake clock injection, identity hooks, C sender decision logic, sender telemetry).
 The final comment block in `tests/CMakeLists.txt` lists each drop and why.
 Do not add those seams to `src/`.
@@ -143,7 +137,7 @@ only that section.
 
 ## ANTI-PATTERNS
 
-- **No edits to `src/`.** The byte-identity check above is the PR gate. Ports of
+- **No fork-local edits to `src/`.** Ports of
   receiver behaviour go upstream or into `tests/compat/patches/`.
 - **No releases.** No `v*` tags, no GitHub releases, no `.deb`, no tarballs, no
   checksum files, no `publish-*` workflow. Consumers build from a git ref. Do not bump

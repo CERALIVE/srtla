@@ -227,10 +227,11 @@ srtla_rec creates information files about active connections under `/tmp/srtla-g
 ## CERALIVE layer
 
 This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
-[irlserver/srtla](https://github.com/irlserver/srtla). Everything above this section is
-upstream's README, unchanged. `src/` is byte-identical to the upstream commit the fork
-sits on; CERALIVE adds only the build policy, CI and test layer described here. See
-[`AGENTS.md`](AGENTS.md) for the maintainer contract.
+[irlserver/srtla](https://github.com/irlserver/srtla). The README outside this
+section is unchanged from the last merged upstream commit. See
+[upstream provenance](docs/agents/upstream-provenance.md) for that commit and the
+two inherited source differences, and [`AGENTS.md`](AGENTS.md) for the maintainer
+contract.
 
 ### Receiver only
 
@@ -269,7 +270,7 @@ is released, so there is nothing to bump.
 ### Test harness
 
 Unit and handler tests live in `tests/` (GoogleTest, fetched by CMake). They compile
-against the unmodified upstream `src/`; a test that would need a fork-only seam is not
+against the checked-in `src/`; a test that would need a fork-only seam is not
 ported, and the drop list sits at the end of `tests/CMakeLists.txt`.
 
 ```bash
