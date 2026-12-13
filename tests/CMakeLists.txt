@@ -98,8 +98,8 @@ gtest_discover_tests(test_registration_handshake TEST_PREFIX "registration.")
 srtla_add_test(test_dualstack_registration test_dualstack_registration.cpp)
 target_link_libraries(test_dualstack_registration PRIVATE rec_obj common_obj)
 
-# NOTE — tests DROPPED on the upstream base because they only compile against
-# fork-only seams in src/, and src/ stays byte-identical to upstream b8359bc:
+# Tests dropped on the upstream base because they require fork-only seams in src/,
+# which stays byte-identical to upstream b8359bc:
 #   test_auth_rate_limiter  -> AuthRateLimiter::tracked_entry_count()
 #   test_fake_clock         -> QualityEvaluator MsClock injection ctor
 #   test_quality_rtt        -> QualityEvaluator MsClock injection ctor

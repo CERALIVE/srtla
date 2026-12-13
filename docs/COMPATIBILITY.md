@@ -17,7 +17,7 @@ For protocol internals and the handshake flow, see [`HOW_IT_WORKS.md`](HOW_IT_WO
 | Implementation | Language | Role | Addressed by | Tier |
 |---|---|---|---|---|
 | BELABOX/srtla | C | sender + receiver | `pin` `6f3925e` (oldest srtla2) | 1 (reference) |
-| irlserver/srtla | C++ | receiver | this repo's fork base `b8359bc` | 1 (upstream base) |
+| irlserver/srtla | C++ | receiver | original fork base `b8359bc`; [source provenance](agents/upstream-provenance.md) | 1 (upstream base) |
 | irlserver/srtla_send | Rust | sender | `pin` `ef95926` | 1 (extended-KA sender) |
 | CERALIVE/srtla-send-rs | Rust | sender | `ref: main` (canonical branch) | 1 (shipping sender) |
 | eerimoq/moblin | Swift | sender (iOS) | `pin` `0ae5294`, exercised via `moblin-mock` | 1 (real-world client) |
@@ -188,7 +188,7 @@ The matrix in `tests/compat/matrix.yaml` locks the following:
 
 3. **Wire constants match `src/common.h` exactly.** No implementation-specific
    remapping. The hex values in this document are copied from that file and must stay
-   in sync with it. Since `src/` is byte-identical to upstream, so are the constants.
+   in sync with it. `src/common.h` matches the last merged upstream commit byte for byte.
 
 4. **Timeouts are receiver-local.** `CONN_TIMEOUT` (15 s) and `GROUP_TIMEOUT` (30 s)
    are receiver-side tunables and do not affect wire compatibility. The CERALIVE
@@ -227,8 +227,8 @@ headers; against a libsrt that lacks them it reports `unsupported` at runtime. G
 `ENABLE_ALGO_COMPARISON` is defined in `src/receiver_config.h` with a default of `1`.
 It runs the legacy receiver-only quality scoring in parallel with the connection-info
 scoring and logs the two side by side. That is upstream's default and this repo does
-not change it: `src/` is byte-identical to upstream, and the comparison output is what
-the troubleshooting guide leans on. Changing it means changing it upstream.
+not change it: `src/receiver_config.h` matches the last merged upstream commit.
+The troubleshooting guide relies on the comparison output. Change the default upstream.
 
 ---
 

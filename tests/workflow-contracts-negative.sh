@@ -114,6 +114,19 @@ elif mutation == "add-clang-tidy-ccache":
     jobs["clang-tidy"]["steps"].append(
         {"name": "Ineffective ccache", "run": "ccache -s"}
     )
+elif mutation == "drop-publish-check":
+    jobs["build-and-push"]["steps"].pop(1)
+elif mutation == "publish-despite-failure":
+    jobs["build-and-push"]["steps"][-1]["if"] = "${{ always() }}"
+elif mutation == "allow-pr-publication":
+    workflow.get("on", workflow.get(True))["pull_request"] = {"branches": ["main"]}
+elif mutation == "log-in-before-check":
+    steps = jobs["build-and-push"]["steps"]
+    steps.insert(1, steps.pop(next(i for i, s in enumerate(steps) if s["name"] == "Log in to registry")))
+elif mutation == "checkout-another-commit":
+    jobs["test"]["steps"][0]["with"]["ref"] = "main"
+elif mutation == "skip-required-job":
+    jobs["test"]["if"] = "${{ github.event_name == 'pull_request' }}"
 else:
     raise SystemExit(f"unknown mutation: {mutation}")
 
@@ -320,6 +333,24 @@ run_workflow_negative_case static-analysis.yml \
 run_workflow_negative_case static-analysis.yml \
   add-clang-tidy-ccache \
   "static-analysis: clang-tidy job installs or invokes ccache" || failures=$((failures + 1))
+run_workflow_negative_case build-and-push.yml \
+  drop-publish-check \
+  "build-and-push: registry access must require the exact-commit check to pass" || failures=$((failures + 1))
+run_workflow_negative_case build-and-push.yml \
+  publish-despite-failure \
+  "build-and-push: registry access must require the exact-commit check to pass" || failures=$((failures + 1))
+run_workflow_negative_case build-and-push.yml \
+  allow-pr-publication \
+  "build-and-push: publishing must only trigger on main push or dispatch" || failures=$((failures + 1))
+run_workflow_negative_case build-and-push.yml \
+  log-in-before-check \
+  "build-and-push: registry access must require the exact-commit check to pass" || failures=$((failures + 1))
+run_workflow_negative_case static-analysis.yml \
+  checkout-another-commit \
+  "test: checkout must use the triggering commit" || failures=$((failures + 1))
+run_workflow_negative_case static-analysis.yml \
+  skip-required-job \
+  "test: publication prerequisite must run and pass" || failures=$((failures + 1))
 
 if [[ -f "$REPO_ROOT/.github/workflows/compat-matrix.yml" ]]; then
   run_compat_negative_case \

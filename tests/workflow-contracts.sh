@@ -217,8 +217,8 @@ def workflow_exists(name: str) -> bool:
 
 errors: list[str] = []
 
-# The hard-fork base is receiver-only and release-free: nothing is packaged and
-# nothing is published, so the presence of either workflow is itself the defect
+# The receiver has no release packages or bindings. Outside the existing image
+# publisher, the presence of either workflow is itself the defect
 # the contract has to catch (D22 receiver-never-released, D13 no bindings).
 if workflow_exists("publish-release.yml"):
     errors.append("publish-release: the receiver is never released; this workflow must not exist")
@@ -226,6 +226,50 @@ if workflow_exists("bindings.yml"):
     errors.append("bindings: the receiver ships no TypeScript bindings; this workflow must not exist")
 
 static_analysis = load_workflow("static-analysis.yml")
+build_check = load_workflow("build-check.yml")
+publish = load_workflow("build-and-push.yml")
+image_job = publish.get("jobs", {}).get("build-and-push", {})
+triggers = publish.get("on", publish.get(True, {}))
+if triggers != {"push": {"branches": ["main"]}, "workflow_dispatch": None}:
+    errors.append("build-and-push: publishing must only trigger on main push or dispatch")
+
+steps = image_job.get("steps", [])
+gate = [
+    index for index, step in enumerate(steps)
+    if step.get("uses") == "./.github/actions/require-publication-checks"
+    and "if" not in step and not step.get("continue-on-error", False)
+]
+registry = [
+    (index, step) for index, step in enumerate(steps)
+    if str(step.get("uses", "")).startswith(("docker/login-action@", "docker/build-push-action@"))
+]
+if (
+    len(gate) != 1
+    or len(registry) != 2
+    or any(index <= gate[0] or "if" in step for index, step in registry)
+):
+    errors.append("build-and-push: registry access must require the exact-commit check to pass")
+
+for name, job in {
+    "build": build_check.get("jobs", {}).get("build", {}),
+    "clang-tidy": static_analysis.get("jobs", {}).get("clang-tidy", {}),
+    "test": static_analysis.get("jobs", {}).get("test", {}),
+    "build-and-push": image_job,
+}.items():
+    if name != "build-and-push" and ("if" in job or job.get("continue-on-error", False)):
+        errors.append(f"{name}: publication prerequisite must run and pass")
+    checkouts = [
+        step.get("with", {})
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    if (
+        len(checkouts) != 1
+        or "repository" in checkouts[0]
+        or checkouts[0].get("ref", "${{ github.sha }}") != "${{ github.sha }}"
+    ):
+        errors.append(f"{name}: checkout must use the triggering commit")
+
 clang_tidy = static_analysis.get("jobs", {}).get("clang-tidy", {})
 if "CCACHE_DIR" in clang_tidy.get("env", {}):
     errors.append("static-analysis: clang-tidy job declares ineffective CCACHE_DIR")
@@ -241,7 +285,6 @@ for step in clang_tidy.get("steps", []):
     if "COMPILER_LAUNCHER=ccache" in run:
         errors.append("static-analysis: clang-tidy configures an unused ccache launcher")
 
-build_check = load_workflow("build-check.yml")
 require_ccache(
     "build-check",
     "build",
@@ -535,3 +578,7 @@ print(
     f"ccache budget {len(active_keys)}x{CCACHE_MAXSIZE}={active_ccache_mb}MB"
 )
 PY
+
+if [[ $# -eq 0 ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$REPO_ROOT/tests" -p test_publish_gate.py
+fi
