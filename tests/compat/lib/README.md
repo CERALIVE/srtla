@@ -17,6 +17,35 @@ python3 -m pip install -r tests/compat/lib/requirements.txt
 | `sender-log-metrics.py` | Extracts the D21 per-run metrics (`survival`, `rereg`, `ttr_ms`, `censored`, `valid`) from an `srtla_send` debug log. `--selftest` runs the committed fixtures. |
 | `build-libsrt-matrix.sh` | Builds vanilla (Haivision `v1.5.7`) and patched (CERALIVE SRTLA option set) libsrt side by side so `srt-sink` can be pointed at either with `SINK_LD_LIBRARY_PATH`. |
 
+## Offline dual-stack matrix
+
+Run `python3 -B tests/compat/lib/test_dualstack_witness.py` without privileges
+for the capture, receiver metrics and decoded-picture checks. The actual
+matrix is **guest only**. Use `tests/compat/dualstack-guest.sh` as the job
+in a disposable offline Linux microVM with two vCPUs, Python 3.11+, iproute2,
+util-linux, veth and network namespaces. Do not run it as root on a host.
+Supply a read-only Rock Ridge ISO labelled `CERALIVE_TEST` containing:
+
+* `lib/dualstack_netns.py`, `lib/dualstack_witness.py` and `pcap-replay/replay.py`
+  from this directory's compat tree, preserving paths;
+* `native/` with `srtla_rec`, the Rust `srtla_send` with receiver pair v1,
+  `srt_server`, FFmpeg with SRT and libx264, tcpdump, curl, the x86_64
+  `ld-linux-x86-64.so.2` and all their shared libraries under their SONAMEs;
+* `server/libsrt.so.1.5` from the server's pinned fork, selected only for SLS.
+
+The job runs each case once. Two sender interfaces route to one receiver on
+port 5000. IPv4-only, IPv6-only and mixed start independently. Family change
+starts on two IPv4 links, adds the IPv6 route to the first, publishes the
+new bind map and sends SIGHUP without restarting the stream or player.
+Each observation window requires DATA on both paths and 75 distinct decoded
+pictures (above the 60-frame minimum). The signed handoff gap is first new
+DATA minus last old DATA in milliseconds; negative means overlap.
+
+Require a zero guest exit and all four case records. Exit 77 means the
+isolated environment was missing. The guest log retains counters, process
+exits and hashes, not raw pcaps or video. This is literal-pair transport
+evidence only, not a DNS, NAT64, device, carrier or release verdict.
+
 ### Why the verdict lives in a script
 
 A campaign's decision rule is frozen in its scenario document *before* the

@@ -1,0 +1,79 @@
+"""Run python3 -B tests/compat/lib/test_dualstack_witness.py without privileges."""
+
+import struct
+import unittest
+from ipaddress import ip_address
+
+from dualstack_witness import InvalidEvidence, Window, frames, inspect_link, receiver
+
+
+def datagram(body: bytes, reply: bool = False, port: int = 1234) -> bytes:
+    a = ip_address("2001:db8:1::2").packed
+    b = ip_address("2001:db8::1").packed
+    src, dst = (b, a) if reply else (a, b)
+    ports = (5000, port) if reply else (port, 5000)
+    udp = struct.pack("!HHHH", *ports, 8 + len(body), 0) + body
+    return struct.pack("!IHBB", 6 << 28, len(udp), 17, 64) + src + dst + udp
+
+
+def pcap(*packets: bytes) -> bytes:
+    header = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101)
+    return header + b"".join(struct.pack("<IIII", i, 0, len(p), len(p)) + p
+                            for i, p in enumerate(packets, 1))
+
+
+def ipv4(body: bytes, reply: bool = False) -> bytes:
+    a = ip_address("198.51.1.2").packed
+    b = ip_address("192.0.2.1").packed
+    src, dst = (b, a) if reply else (a, b)
+    ports = (5000, 1234) if reply else (1234, 5000)
+    udp = struct.pack("!HHHH", *ports, len(body) + 8, 0) + body
+    return struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0) + src + dst + udp
+
+
+class Witness(unittest.TestCase):
+    def test_handoff_requires_new_family_data_in_the_second_window(self) -> None:
+        windows = [Window((4, 4), 3, 3.5), Window((6, 4), 6, 7)]
+        join, grant, data = b"\x92\x01" + bytes(256), b"\x92\x02", bytes(32)
+        start = [ipv4(join), ipv4(grant, True), ipv4(data),
+                 datagram(join), datagram(grant, True)]
+        traffic = inspect_link(1, pcap(*start, datagram(data)), windows)
+        self.assertEqual(set(traffic), {"198.51.1.2", "2001:db8:1::2"})
+        with self.assertRaises(InvalidEvidence):
+            inspect_link(1, pcap(*start, ipv4(data)), windows)
+        with self.assertRaises(InvalidEvidence):
+            inspect_link(1, pcap(*start, datagram(data), ipv4(data)), windows)
+
+    def test_only_data_after_a_matching_grant_counts(self) -> None:
+        windows = [Window((6, 4), 2.5, 4)]
+        request = datagram(b"\x92\x01" + bytes(256))
+        grant = datagram(b"\x92\x02", reply=True)
+        data = datagram(bytes(32))
+        valid = pcap(request, grant, data)
+        self.assertEqual(inspect_link(1, valid, windows)["2001:db8:1::2"].packets, 1)
+        for bad in (pcap(request, data, grant), pcap(request, grant, datagram(bytes(32), port=2)),
+                    pcap(request, grant, datagram(b"\x90\x00" + bytes(30))), valid[:-1],
+                    pcap(request, grant, data, datagram(b"\x92\x01" + bytes(255) + b"x"))):
+            with self.assertRaises(InvalidEvidence):
+                inspect_link(1, bad, windows)
+        with self.assertRaises(InvalidEvidence):
+            inspect_link(1, valid, [*windows, Window((6, 4), 5, 6)])
+
+    def test_receiver_keeps_native_v6_port_and_refuses_restart(self) -> None:
+        text = ('srtla_groups 1\nsrtla_groups_established 1\nsrtla_group_registrations_total 1\n'
+                'srtla_conn_bytes_received_total{group="73",remote="2001:db8::2:1234"} 8080\n')
+        self.assertEqual(receiver(text), {"2001:db8::2": (1234, 8080)})
+        with self.assertRaises(InvalidEvidence):
+            receiver(text.replace("total 1", "total 2"))
+        with self.assertRaises(InvalidEvidence):
+            receiver(text + 'srtla_conn_bytes_received_total{group="74",remote="192.0.2.1:42"} 100\n')
+
+    def test_replayed_frames_do_not_count(self) -> None:
+        first = "0,0,0,1,32," + "a" * 32
+        self.assertEqual(frames(first + "\n" + first.replace(",0,0,", ",1,1,")), 1)
+        with self.assertRaises(InvalidEvidence):
+            frames(first + "\n" + first)
+
+
+if __name__ == "__main__":
+    unittest.main()
