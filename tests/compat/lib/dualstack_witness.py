@@ -2,7 +2,9 @@
 
 import hashlib
 import re
+import socket
 import struct
+import subprocess as sp
 import sys
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -13,6 +15,7 @@ import replay
 
 PAIR = {4: "192.0.2.1", 6: "2001:db8::1"}
 PORT = 5000
+REG_NGP = 0x9211
 
 
 def source(link: int, family: int) -> str:
@@ -21,6 +24,29 @@ def source(link: int, family: int) -> str:
 
 class InvalidEvidence(RuntimeError):
     """An expected packet, counter or frame was missing or contradictory."""
+
+
+def ipv4_inode(pid: int, addr: str, port: int) -> str:
+    """bind_observation.inode identifies the interface, not the socket."""
+    local = f"{int.from_bytes(socket.inet_aton(addr), sys.byteorder):08X}:{port:04X}"
+    rows = Path(f"/proc/{pid}/net/udp").read_text().splitlines()[1:]
+    matches = [row.split()[9] for row in rows if row.split()[1] == local]
+    if len(matches) != 1 or matches[0] == "0":
+        raise InvalidEvidence(f"expected one bound UDP socket for {addr}:{port}")
+    return matches[0]
+
+
+def ipv4_bound(pid: int, inode: str) -> bool:
+    """The receiver can retain an idle peer long after the sender socket closes."""
+    rows = Path(f"/proc/{pid}/net/udp").read_text().splitlines()[1:]
+    return any(row.split()[9] == inode for row in rows)
+
+
+def pictures() -> int:
+    path = Path("frames")
+    if not path.exists():
+        return 0
+    return frames(path.read_text().rpartition("\n")[0])
 
 
 def frames(text: str) -> int:
@@ -89,6 +115,12 @@ def inspect_link(link: int, capture: bytes, windows: list[Window]) -> dict[str, 
             digest = hashlib.sha256(body[2:]).hexdigest()
             if len(body) != replay.SRTLA_TYPE_REG2_LEN or groups.setdefault(addr, digest) != digest:
                 raise InvalidEvidence(f"invalid or changed REG2 for {addr}")
+        if not outgoing and control == REG_NGP:
+            # Startup probes use a random REG2 ID. Only a matching no-group
+            # reply before the first grant can discard that pending ID.
+            if addr in granted or addr not in groups:
+                raise InvalidEvidence(f"unexpected REG_NGP for {addr}")
+            del groups[addr]
         if not outgoing and control == replay.SRTLA_TYPE_REG3 and addr in groups:
             granted.add(addr)
         if outgoing and len(body) > 16 and not body[0] & 0x80:
@@ -105,6 +137,13 @@ def inspect_link(link: int, capture: bytes, windows: list[Window]) -> dict[str, 
             raise InvalidEvidence(f"expected DATA from {expected}, got {active}")
     return {addr: Traffic(groups[addr], ports[addr], len(times), times[0], times[-1])
             for addr, times in samples.items()}
+
+
+def snapshot(label: str) -> str:
+    text = sp.check_output(["curl", "-fsS", "--noproxy", "*", "http://127.0.0.1:9090/metrics"],
+                           timeout=2, text=True)
+    Path(label + ".metrics").write_text(text)
+    return text
 
 
 def receiver(text: str) -> dict[str, tuple[int, int]]:

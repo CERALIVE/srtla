@@ -7,8 +7,8 @@ import unittest
 from ipaddress import ip_address
 from unittest.mock import patch
 
-from dualstack_netns import baseline_peers, ipv4_bound
-from dualstack_witness import InvalidEvidence, Window, frames, inspect_link, receiver
+from dualstack_netns import baseline_peers
+from dualstack_witness import InvalidEvidence, Window, frames, inspect_link, ipv4_bound, ipv4_inode, receiver
 
 
 def datagram(body: bytes, reply: bool = False, port: int = 1234) -> bytes:
@@ -36,13 +36,32 @@ def ipv4(body: bytes, reply: bool = False) -> bytes:
 
 
 class Witness(unittest.TestCase):
+    def test_rejected_rtt_probe_is_not_the_granted_group(self) -> None:
+        probe = datagram(b"\x92\x01" + b"p" * 256)
+        rejected = datagram(b"\x92\x11" + bytes(30), True)
+        join = datagram(b"\x92\x01" + bytes(256))
+        grant = datagram(b"\x92\x02", True)
+        data = datagram(bytes(32))
+        windows = [Window((6, 4), 1, 8)]
+        normal = inspect_link(1, pcap(join, grant, data), windows)
+        probed = inspect_link(1, pcap(probe, rejected, join, grant, data), windows)
+        self.assertEqual(probed["2001:db8:1::2"].group, normal["2001:db8:1::2"].group)
+        for bad in (pcap(probe, join, grant, data), pcap(probe, rejected, grant, data),
+                    pcap(join, grant, rejected, probe, grant, data)):
+            with self.assertRaises(InvalidEvidence):
+                inspect_link(1, bad, windows)
+
     def test_retirement_tracks_the_bound_socket_not_a_different_uplink(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as survivor:
             survivor.bind(("127.0.0.1", 0))
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as old:
                 old.bind(("127.0.0.1", 0))
                 inode = str(os.fstat(old.fileno()).st_ino)
+                endpoint = old.getsockname()
+                self.assertEqual(ipv4_inode(os.getpid(), *endpoint), inode)
                 self.assertTrue(ipv4_bound(os.getpid(), inode))
+            with self.assertRaises(InvalidEvidence):
+                ipv4_inode(os.getpid(), *endpoint)
             self.assertFalse(ipv4_bound(os.getpid(), inode))
             self.assertTrue(ipv4_bound(os.getpid(), str(os.fstat(survivor.fileno()).st_ino)))
 

@@ -17,7 +17,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 
-from dualstack_witness import PAIR, PORT, InvalidEvidence, Window, frames, inspect_link, receiver, source
+from dualstack_witness import (
+    PAIR, PORT, InvalidEvidence, Window, inspect_link, ipv4_bound, ipv4_inode,
+    pictures, receiver, snapshot, source,
+)
 
 CASES = {
     "ipv4-only": [(4, 4)],
@@ -119,20 +122,6 @@ def until(label: str, ready: Callable[[], bool]) -> None:
         time.sleep(0.05)
 
 
-def snapshot(label: str) -> str:
-    text = sp.check_output(["curl", "-fsS", "--noproxy", "*", "http://127.0.0.1:9090/metrics"],
-                           timeout=2, text=True)
-    Path(label + ".metrics").write_text(text)
-    return text
-
-
-def pictures() -> int:
-    path = Path("frames")
-    if not path.exists():
-        return 0
-    return frames(path.read_text().rpartition("\n")[0])
-
-
 def baseline_peers(label: str, families: tuple[int, int]) -> dict[str, tuple[int, int]]:
     expected = {source(i, family) for i, family in enumerate(families, 1)}
     peers = {}
@@ -144,12 +133,6 @@ def baseline_peers(label: str, families: tuple[int, int]) -> dict[str, tuple[int
 
     until(f"{label}: receiver peers {expected}", ready)
     return peers
-
-
-def ipv4_bound(pid: int, inode: str) -> bool:
-    """The receiver can retain an idle peer long after the sender socket closes."""
-    rows = Path(f"/proc/{pid}/net/udp").read_text().splitlines()[1:]
-    return any(row.split()[9] == inode for row in rows)
 
 
 def run_case(epochs: list[tuple[int, int]]) -> None:
@@ -209,13 +192,14 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
                 stack.callback(ip, "addr", "del", PAIR[6] + "/128", "dev", "lo")
                 configure(1, 6)
                 old_socket = previous["connections"][0]["bind_observation"]
-                if not ipv4_bound(sender.pid, old_socket["inode"]):
-                    raise InvalidEvidence("old IPv4 socket missing before handoff")
+                old_addr = source(1, 4)
+                old_port = receiver(Path("after1.metrics").read_text())[old_addr][0]
+                old_inode = ipv4_inode(sender.pid, old_addr, old_port)
                 publish(families, n)
                 sender.send_signal(signal.SIGHUP)
                 until("replacement", lambda: json.loads(Path("stats").read_text())[
                     "connections"][0].get("bind_observation", old_socket) != old_socket)
-                until("IPv4 retirement", lambda: not ipv4_bound(sender.pid, old_socket["inode"]))
+                until("IPv4 retirement", lambda: not ipv4_bound(sender.pid, old_inode))
             before = baseline_peers(f"before{n}", families)
             start = time.time()
             baseline = pictures()
