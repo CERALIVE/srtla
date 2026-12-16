@@ -17,6 +17,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 
+from dualstack_archive import publish, record, retain_case, save_last_stats, save_stats
 from dualstack_witness import (
     PAIR, PORT, InvalidEvidence, Window, inspect_link, ipv4_bound, ipv4_inode,
     pictures, receiver, snapshot, source,
@@ -82,18 +83,6 @@ def configure(link: int, family: int) -> None:
     ip("-n", NS, f"-{family}", "rule", "add", "from", addr, "table", str(100 + link))
 
 
-def publish(families: tuple[int, int], generation: int) -> None:
-    rows = [{"ip": source(i, f), "iface": f"tx{i}", "link_id": f"modem-{i}"}
-            for i, f in enumerate(families, 1)]
-    ips = "".join(row["ip"] + "\n" for row in rows)
-    sidecar = {"schema_version": 1, "generation": generation, "links": rows,
-               "ips_file_sha256": hashlib.sha256(ips.encode()).hexdigest()}
-    for name, text in (("ips", ips), ("map", json.dumps(sidecar))):
-        pending = Path(f"{name}.{generation}")
-        pending.write_text(text)
-        pending.replace(name)
-
-
 def stop(proc: sp.Popen[bytes], name: str) -> None:
     if proc.poll() is None:
         proc.send_signal(signal.SIGINT if name.startswith("rx") else signal.SIGTERM)
@@ -105,6 +94,7 @@ def stop(proc: sp.Popen[bytes], name: str) -> None:
         raise
     finally:
         print(name, "exit", proc.returncode)
+        record("exit", name=name, code=proc.returncode)
 
 
 def launch(stack: ExitStack, name: str, argv: list[str]) -> sp.Popen[bytes]:
@@ -171,6 +161,7 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
             "--bind-map", "map", "--stats-file", "stats", "--stats-file-interval", "100",
             "--listen-addr", "127.0.0.1", "--mode", "classic",
         ])
+        stack.callback(save_last_stats)
         until("both registrations", lambda: "srtla_connections 2\n" in snapshot("startup"))
         encoder = launch(stack, "publisher", TX + VIDEO + [
             "-re", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "40",
@@ -194,18 +185,23 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
                 old_socket = previous["connections"][0]["bind_observation"]
                 old_addr = source(1, 4)
                 old_port = receiver(Path("after1.metrics").read_text())[old_addr][0]
+                Path("udp-before").write_bytes(Path(f"/proc/{sender.pid}/net/udp").read_bytes())
                 old_inode = ipv4_inode(sender.pid, old_addr, old_port)
                 publish(families, n)
+                record("handoff", inode=old_inode, port=old_port, at=time.time())
                 sender.send_signal(signal.SIGHUP)
-                until("replacement", lambda: json.loads(Path("stats").read_text())[
+                until("replacement", lambda: json.loads(save_stats("replacement"))[
                     "connections"][0].get("bind_observation", old_socket) != old_socket)
                 until("IPv4 retirement", lambda: not ipv4_bound(sender.pid, old_inode))
+                Path("udp-after").write_bytes(Path(f"/proc/{sender.pid}/net/udp").read_bytes())
             before = baseline_peers(f"before{n}", families)
             start = time.time()
             baseline = pictures()
+            record("start", epoch=n, families=families, at=start, baseline=baseline)
             until("fresh decoded frames", lambda: pictures() >= baseline + 75)
             end = time.time()
             counts.append(pictures() - baseline)
+            record("end", epoch=n, at=end, frames=counts[-1])
             windows.append(Window(families, start, end))
             after = receiver(snapshot(f"after{n}"))
             print("receiver", before, after)
@@ -214,7 +210,7 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
                 port, total = after[addr]
                 if before[addr][0] != port or total <= before[addr][1]:
                     raise InvalidEvidence(f"receiver did not advance for {addr}")
-            stats = json.loads(Path("stats").read_text())
+            stats = json.loads(save_stats(f"stats{n}"))
             print("stats", json.dumps(stats))
             links = stats["connections"]
             if stats["bind_map_status"]["state"] != "active" or [
@@ -266,7 +262,8 @@ if __name__ == "__main__":
         os.chdir(out / case)
         print("START", case)
         try:
-            run_case(plan)
+            with retain_case(Path.cwd()):
+                run_case(plan)
         except (InvalidEvidence, TimeoutError, KeyError, sp.SubprocessError) as error:
             print("FAIL", case, repr(error))
             failures.append(case)

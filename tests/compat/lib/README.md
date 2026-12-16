@@ -26,7 +26,7 @@ in a disposable offline Linux microVM with two vCPUs, Python 3.11+, iproute2,
 util-linux, veth and network namespaces. Do not run it as root on a host.
 Supply a read-only Rock Ridge ISO labelled `CERALIVE_TEST` containing:
 
-* `lib/dualstack_netns.py`, `lib/dualstack_witness.py` and `pcap-replay/replay.py`
+* `lib/dualstack_netns.py`, `lib/dualstack_archive.py`, `lib/dualstack_witness.py` and `pcap-replay/replay.py`
   from this directory's compat tree, preserving paths;
 * `native/` with `srtla_rec`, the Rust `srtla_send` with receiver pair v1,
   `srt_server`, FFmpeg with SRT and libx264, tcpdump, curl, the x86_64
@@ -42,8 +42,14 @@ pictures (above the 60-frame minimum). The signed handoff gap is first new
 DATA minus last old DATA in milliseconds; negative means overlap.
 
 Require a zero guest exit and all four case records. Exit 77 means the
-isolated environment was missing. The guest log retains counters, process
-exits and hashes, not raw pcaps or video. This is literal-pair transport
+isolated environment was missing. After cleanup each case writes one
+`BOND_ARCHIVE <case> <sha256> <base64>` line to the guest log even on a
+failed verdict. Decode the last field, verify the compressed bytes against
+the digest and inspect the tar.gz. It contains the raw pcaps, frame hash
+log, metrics, maps, stats, process logs and window events available at
+failure or completion. Missing archives mean incomplete evidence. Check
+export locally with `python3 -B tests/compat/lib/test_dualstack_archive.py`.
+This is literal-pair transport
 evidence only, not a DNS, NAT64, device, carrier or release verdict.
 
 ### Why the verdict lives in a script
