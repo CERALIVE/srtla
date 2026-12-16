@@ -131,6 +131,25 @@ def pictures() -> int:
     return frames(path.read_text().rpartition("\n")[0])
 
 
+def baseline_peers(label: str, families: tuple[int, int]) -> dict[str, tuple[int, int]]:
+    expected = {source(i, family) for i, family in enumerate(families, 1)}
+    peers = {}
+
+    def ready() -> bool:
+        nonlocal peers
+        peers = receiver(snapshot(label))
+        return expected <= peers.keys()
+
+    until(f"{label}: receiver peers {expected}", ready)
+    return peers
+
+
+def ipv4_bound(pid: int, inode: str) -> bool:
+    """The receiver can retain an idle peer long after the sender socket closes."""
+    rows = Path(f"/proc/{pid}/net/udp").read_text().splitlines()[1:]
+    return any(row.split()[9] == inode for row in rows)
+
+
 def run_case(epochs: list[tuple[int, int]]) -> None:
     windows = []
     counts = []
@@ -186,12 +205,15 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
                 ip("addr", "add", PAIR[6], "dev", "lo", "nodad")
                 stack.callback(ip, "addr", "del", PAIR[6], "dev", "lo")
                 configure(1, 6)
+                old_socket = previous["connections"][0]["bind_observation"]
+                if not ipv4_bound(sender.pid, old_socket["inode"]):
+                    raise InvalidEvidence("old IPv4 socket missing before handoff")
                 publish(families, n)
                 sender.send_signal(signal.SIGHUP)
-                old_socket = previous["connections"][0]["bind_observation"]
                 until("replacement", lambda: json.loads(Path("stats").read_text())[
                     "connections"][0].get("bind_observation", old_socket) != old_socket)
-            before = receiver(snapshot(f"before{n}"))
+                until("IPv4 retirement", lambda: not ipv4_bound(sender.pid, old_socket["inode"]))
+            before = baseline_peers(f"before{n}", families)
             start = time.time()
             baseline = pictures()
             until("fresh decoded frames", lambda: pictures() >= baseline + 75)

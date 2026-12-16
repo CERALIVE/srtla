@@ -1,9 +1,13 @@
 """Run python3 -B tests/compat/lib/test_dualstack_witness.py without privileges."""
 
+import os
+import socket
 import struct
 import unittest
 from ipaddress import ip_address
+from unittest.mock import patch
 
+from dualstack_netns import baseline_peers, ipv4_bound
 from dualstack_witness import InvalidEvidence, Window, frames, inspect_link, receiver
 
 
@@ -32,6 +36,24 @@ def ipv4(body: bytes, reply: bool = False) -> bytes:
 
 
 class Witness(unittest.TestCase):
+    def test_retirement_tracks_the_bound_socket_not_a_different_uplink(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as survivor:
+            survivor.bind(("127.0.0.1", 0))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as old:
+                old.bind(("127.0.0.1", 0))
+                inode = str(os.fstat(old.fileno()).st_ino)
+                self.assertTrue(ipv4_bound(os.getpid(), inode))
+            self.assertFalse(ipv4_bound(os.getpid(), inode))
+            self.assertTrue(ipv4_bound(os.getpid(), str(os.fstat(survivor.fileno()).st_ino)))
+
+    def test_baseline_waits_for_replacement_and_uses_that_same_snapshot(self) -> None:
+        initial = ('srtla_groups 1\nsrtla_groups_established 1\nsrtla_group_registrations_total 1\n'
+                   'srtla_conn_bytes_received_total{group="73",remote="198.51.2.2:42"} 70\n')
+        joined = initial + 'srtla_conn_bytes_received_total{group="73",remote="2001:db8:1::2:43"} 80\n'
+        with patch("dualstack_netns.snapshot", side_effect=[initial, joined]):
+            self.assertEqual(baseline_peers("before2", (6, 4)),
+                             {"198.51.2.2": (42, 70), "2001:db8:1::2": (43, 80)})
+
     def test_handoff_requires_new_family_data_in_the_second_window(self) -> None:
         windows = [Window((4, 4), 3, 3.5), Window((6, 4), 6, 7)]
         join, grant, data = b"\x92\x01" + bytes(256), b"\x92\x02", bytes(32)
@@ -51,6 +73,12 @@ class Witness(unittest.TestCase):
         data = datagram(bytes(32))
         valid = pcap(request, grant, data)
         self.assertEqual(inspect_link(1, valid, windows)["2001:db8:1::2"].packets, 1)
+        with self.assertRaisesRegex(InvalidEvidence, "DATA before grant"):
+            inspect_link(1, pcap(request, data, grant), [Window((6, 4), 1, 4)])
+        with self.assertRaisesRegex(InvalidEvidence, "DATA before grant"):
+            inspect_link(1, pcap(request, data, grant, data), windows)
+        with self.assertRaisesRegex(InvalidEvidence, "incomplete capture"):
+            inspect_link(1, pcap(request, grant, data, data)[:-1], windows)
         for bad in (pcap(request, data, grant), pcap(request, grant, datagram(bytes(32), port=2)),
                     pcap(request, grant, datagram(b"\x90\x00" + bytes(30))), valid[:-1],
                     pcap(request, grant, data, datagram(b"\x92\x01" + bytes(255) + b"x"))):
