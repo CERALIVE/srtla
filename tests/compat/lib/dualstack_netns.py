@@ -30,6 +30,7 @@ TX = ["ip", "netns", "exec", NS]
 VIDEO = ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "1"]
 CONFIG = """srt {
  worker_threads 1;
+ worker_connections 100;
  http_bind_addr 127.0.0.1;
  http_port 8181;
  log_file /dev/null;
@@ -40,6 +41,7 @@ CONFIG = """srt {
   listen_player 4000;
   latency_min 200;
   latency_max 5000;
+  idle_streams_timeout 30;
   backlog 16;
   domain_player play;
   domain_publisher publish;
@@ -159,8 +161,9 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
         stack.callback(ip, "netns", "del", NS)
         ip("-n", NS, "link", "set", "lo", "up")
         for family in set(epochs[0]):
-            ip("addr", "add", PAIR[family], "dev", "lo", *([] if family == 4 else ["nodad"]))
-            stack.callback(ip, "addr", "del", PAIR[family], "dev", "lo")
+            literal = PAIR[family] + ("/32" if family == 4 else "/128")
+            ip("addr", "add", literal, "dev", "lo", *([] if family == 4 else ["nodad"]))
+            stack.callback(ip, "addr", "del", literal, "dev", "lo")
         for i, family in enumerate(epochs[0], 1):
             dev = f"rx{i}"
             ip("link", "add", dev, "type", "veth", "peer", "name", f"tx{i}", "netns", NS)
@@ -202,8 +205,8 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
         previous = None
         for n, families in enumerate(epochs, 1):
             if previous is not None:
-                ip("addr", "add", PAIR[6], "dev", "lo", "nodad")
-                stack.callback(ip, "addr", "del", PAIR[6], "dev", "lo")
+                ip("addr", "add", PAIR[6] + "/128", "dev", "lo", "nodad")
+                stack.callback(ip, "addr", "del", PAIR[6] + "/128", "dev", "lo")
                 configure(1, 6)
                 old_socket = previous["connections"][0]["bind_observation"]
                 if not ipv4_bound(sender.pid, old_socket["inode"]):
@@ -273,11 +276,20 @@ if __name__ == "__main__":
     out = Path(sys.argv[1]).resolve()
     out.mkdir()
     ip("link", "set", "lo", "up")
+    failures = []
     for case, plan in CASES.items():
         (out / case).mkdir()
         os.chdir(out / case)
+        print("START", case)
         try:
             run_case(plan)
+        except (InvalidEvidence, TimeoutError, KeyError, sp.SubprocessError) as error:
+            print("FAIL", case, repr(error))
+            failures.append(case)
+            if Path("sls.log").exists():
+                print(Path("sls.log").read_text(errors="replace")[-9000:])
         finally:
             for log in sorted(Path.cwd().glob("*.log")):
                 print(log.name, log.read_text(errors="replace")[-1200:])
+    if failures:
+        sys.exit(f"dual-stack matrix failed: {failures}")
