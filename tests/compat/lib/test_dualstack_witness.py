@@ -51,6 +51,17 @@ class Witness(unittest.TestCase):
             with self.assertRaises(InvalidEvidence):
                 inspect_link(1, bad, windows)
 
+    def test_retirement_refuses_two_sockets_sharing_one_endpoint(self) -> None:
+        with (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as first,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as second):
+            for sock in (first, second):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            first.bind(("127.0.0.1", 0))
+            endpoint = first.getsockname()
+            second.bind(endpoint)
+            with self.assertRaisesRegex(InvalidEvidence, "expected one bound UDP socket"):
+                ipv4_inode(os.getpid(), *endpoint)
+
     def test_retirement_tracks_the_bound_socket_not_a_different_uplink(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as survivor:
             survivor.bind(("127.0.0.1", 0))

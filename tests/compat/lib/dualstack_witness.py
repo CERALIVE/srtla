@@ -116,8 +116,8 @@ def inspect_link(link: int, capture: bytes, windows: list[Window]) -> dict[str, 
             if len(body) != replay.SRTLA_TYPE_REG2_LEN or groups.setdefault(addr, digest) != digest:
                 raise InvalidEvidence(f"invalid or changed REG2 for {addr}")
         if not outgoing and control == REG_NGP:
-            # Startup probes use a random REG2 ID. Only a matching no-group
-            # reply before the first grant can discard that pending ID.
+            # NGP carries no ID. Match by endpoint and pending state only;
+            # a rejected startup probe must not pin its random REG2 ID.
             if addr in granted or addr not in groups:
                 raise InvalidEvidence(f"unexpected REG_NGP for {addr}")
             del groups[addr]
