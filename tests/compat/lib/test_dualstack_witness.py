@@ -4,10 +4,11 @@ import os
 import socket
 import struct
 import unittest
+from contextlib import ExitStack
 from ipaddress import ip_address
 from unittest.mock import patch
 
-from dualstack_netns import baseline_peers
+from dualstack_netns import baseline_peers, receiver_addresses
 from dualstack_witness import InvalidEvidence, Window, frames, inspect_link, ipv4_bound, ipv4_inode, receiver
 
 
@@ -36,6 +37,21 @@ def ipv4(body: bytes, reply: bool = False) -> bytes:
 
 
 class Witness(unittest.TestCase):
+    def test_late_ipv6_address_survives_until_capture_stops(self) -> None:
+        live = set()
+        at_stop = []
+
+        def address(_kind: str, action: str, literal: str, *args: str) -> None:
+            (live.add if action == "add" else live.remove)(literal)
+
+        with patch("dualstack_netns.ip", side_effect=address), ExitStack() as stack:
+            pin = receiver_addresses(stack)
+            pin(4)
+            stack.callback(lambda: at_stop.append(live.copy()))
+            pin(6)
+        self.assertEqual(at_stop, [{"192.0.2.1/32", "2001:db8::1/128"}])
+        self.assertEqual(live, set())
+
     def test_rejected_rtt_probe_is_not_the_granted_group(self) -> None:
         probe = datagram(b"\x92\x01" + b"p" * 256)
         rejected = datagram(b"\x92\x11" + bytes(30), True)

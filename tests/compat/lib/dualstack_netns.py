@@ -66,6 +66,18 @@ def ip(*args: str) -> None:
     sp.run(["ip", *args], check=True, timeout=5)
 
 
+def receiver_addresses(stack: ExitStack) -> Callable[[int], None]:
+    # Even a late handoff address must outlive the receiver and both captures.
+    addresses = stack.enter_context(ExitStack())
+
+    def pin(family: int) -> None:
+        literal = PAIR[family] + ("/32" if family == 4 else "/128")
+        ip("addr", "add", literal, "dev", "lo", *([] if family == 4 else ["nodad"]))
+        addresses.callback(ip, "addr", "del", literal, "dev", "lo")
+
+    return pin
+
+
 def configure(link: int, family: int) -> None:
     """Both uplinks reach the same receiver loopback, via separate next hops."""
     addr = source(link, family)
@@ -130,13 +142,12 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
     counts = []
     captures = []
     with ExitStack() as stack:
+        pin = receiver_addresses(stack)
         ip("netns", "add", NS)
         stack.callback(ip, "netns", "del", NS)
         ip("-n", NS, "link", "set", "lo", "up")
         for family in set(epochs[0]):
-            literal = PAIR[family] + ("/32" if family == 4 else "/128")
-            ip("addr", "add", literal, "dev", "lo", *([] if family == 4 else ["nodad"]))
-            stack.callback(ip, "addr", "del", literal, "dev", "lo")
+            pin(family)
         for i, family in enumerate(epochs[0], 1):
             dev = f"rx{i}"
             ip("link", "add", dev, "type", "veth", "peer", "name", f"tx{i}", "netns", NS)
@@ -179,8 +190,7 @@ def run_case(epochs: list[tuple[int, int]]) -> None:
         previous = None
         for n, families in enumerate(epochs, 1):
             if previous is not None:
-                ip("addr", "add", PAIR[6] + "/128", "dev", "lo", "nodad")
-                stack.callback(ip, "addr", "del", PAIR[6] + "/128", "dev", "lo")
+                pin(6)
                 configure(1, 6)
                 old_socket = previous["connections"][0]["bind_observation"]
                 old_addr = source(1, 4)
