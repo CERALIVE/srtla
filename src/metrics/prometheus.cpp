@@ -44,10 +44,10 @@ constexpr Def kDefs[] = {
     {CONN_REG_MAX_CONNS, "srtla_conn_registrations_rejected_total", "{reason=\"max_conns\"}", ""},
     {CONN_REG_SEND_ERROR, "srtla_conn_registrations_rejected_total", "{reason=\"send_error\"}", ""},
     {CONNECTIONS_REMOVED, "srtla_connections_removed_total", "", "Connections dropped after CONN_TIMEOUT without traffic"},
-    {FORWARD_DROPPED, "srtla_forward_dropped_total", "", "Client packets dropped because the SRT socket send buffer was full; SRT recovers them when a later packet exposes the gap"},
+    {FORWARD_DROPPED, "srtla_forward_dropped_total", "", "Client packets dropped on a transient send failure, such as a full SRT socket send buffer; SRT recovers them when a later packet exposes the gap"},
     {FORWARD_ERRORS, "srtla_forward_errors_total", "", "Failures forwarding a client packet to the SRT server that ended the group"},
-    {FORWARDED_BYTES, "srtla_forwarded_bytes_total", "", "Bytes forwarded to the SRT server"},
-    {FORWARDED_PACKETS, "srtla_forwarded_packets_total", "", "Packets forwarded to the SRT server"},
+    {FORWARDED_BYTES, "srtla_forwarded_bytes_total", "", "Bytes sent towards the SRT server; still counts while the server is gone, see srtla_srt_refused_total"},
+    {FORWARDED_PACKETS, "srtla_forwarded_packets_total", "", "Packets sent towards the SRT server; still counts while the server is gone, see srtla_srt_refused_total"},
     {GROUP_REGISTRATIONS, "srtla_group_registrations_total", "", "Accepted group registrations (REG1)"},
     {GROUP_REG_THROTTLED, "srtla_group_registrations_rejected_total", "{reason=\"throttled\"}", "Rejected group registrations"},
     {GROUP_REG_TABLE_FULL, "srtla_group_registrations_rejected_total", "{reason=\"table_full\"}", ""},
@@ -69,6 +69,7 @@ constexpr Def kDefs[] = {
     {SEND_ERR_DOWNSTREAM, "srtla_send_errors_total", "{path=\"downstream\"}", ""},
     {SRT_BYTES_RECEIVED, "srtla_srt_bytes_received_total", "", "Bytes received from the SRT server"},
     {SRT_PACKETS_RECEIVED, "srtla_srt_packets_received_total", "", "Packets received from the SRT server"},
+    {SRT_REFUSED, "srtla_srt_refused_total", "", "Times the SRT socket reported that no SRT server is listening; the group is kept"},
 };
 
 static_assert(sizeof(kDefs) / sizeof(kDefs[0]) == COUNTER_COUNT,

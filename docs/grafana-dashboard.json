@@ -405,7 +405,7 @@
     {
       "type": "timeseries",
       "title": "Bitrate",
-      "description": "",
+      "description": "Bytes sent while the SRT server is gone still count as forwarded, so this can look healthy during a crash. Check the server refusals in Forwarding failures.",
       "id": 8,
       "datasource": {
         "type": "prometheus",
@@ -490,7 +490,7 @@
     {
       "type": "timeseries",
       "title": "Packet rate",
-      "description": "",
+      "description": "Packets sent while the SRT server is gone still count as forwarded, so this can look healthy during a crash. Check the server refusals in Forwarding failures.",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -789,7 +789,7 @@
     {
       "type": "timeseries",
       "title": "Forwarding failures",
-      "description": "Failures writing to the SRT server socket; each one tears down the group.",
+      "description": "Fatal sends end the group. Server refusals (nothing is listening on the SRT server's port) and transient send drops keep it.",
       "id": 14,
       "datasource": {
         "type": "prometheus",
@@ -843,9 +843,31 @@
           },
           "editorMode": "code",
           "expr": "sum(rate(srtla_forward_errors_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "to SRT server",
+          "legendFormat": "fatal sends",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(srtla_srt_refused_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "server refusals",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(srtla_forward_dropped_total{job=~\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "transient send drops",
+          "range": true,
+          "refId": "C"
         }
       ]
     },

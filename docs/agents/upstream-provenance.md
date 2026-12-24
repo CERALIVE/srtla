@@ -7,7 +7,7 @@
 
 ## Source
 
-Nine `src/` paths differ from the original fork base. Seven match the last merged
+At the audited SHA, nine `src/` paths differed from the original fork base. Seven matched the last merged
 upstream commit byte for byte:
 
 | Paths | Source of the difference from the fork base |
@@ -16,7 +16,7 @@ upstream commit byte for byte:
 | `src/protocol/forward_policy.h`, `src/protocol/test_forward_policy.cpp`, `src/protocol/srt_handler.h` | Upstream #13 added the forwarding policy and its tests and updated the handler interface. |
 | `src/protocol/srt_handler.cpp` | Upstream #13 changed how the receiver handles transient forward-send failures; upstream #15 fixed the clock used to record authentication failures. |
 
-Only these two files differ from the last merged upstream commit:
+Only these two files differed from the last merged upstream commit at that SHA:
 
 | File | Inherited CERALIVE change |
 |---|---|
@@ -24,9 +24,18 @@ Only these two files differ from the last merged upstream commit:
 | `src/utils/nak_dedup.h` | `bf7e80b57e2aa65d869bf7b43ab92e569dd820f7` adds `<cstddef>` for `size_t`. |
 
 To reproduce the audit, run `git diff --name-status <upstream-sha> <audited-sha> -- src/`
-with each upstream SHA above. For a non-sync PR, use
-`git diff --exit-code <pr-base> HEAD -- src/`; the entire source tree, including
-the two exceptions, must stay unchanged. Recheck this record on an upstream sync.
+with each upstream SHA above. Recheck this record on an upstream sync.
+
+### Approved fork exception: SRT server refusal
+
+Relative to `95cf49ba42389833ed201ae0896ee65aee208f02`, only these files may
+change for this fix. Other non-sync PRs still require an empty `src/` diff.
+
+| Paths | Reason |
+|---|---|
+| `src/protocol/srt_handler.cpp`, `src/protocol/srt_handler.h`, `src/connection/connection_group.h` | Keep uplinks on refusal, handle the old server's queued packets before forgetting its session, limit warnings and tolerate transient reads. |
+| `src/protocol/forward_policy.h`, `src/protocol/test_forward_policy.cpp` | Distinguish refusal from congestion and fatal errors. |
+| `src/metrics/prometheus.h`, `src/metrics/prometheus.cpp` | One refusal counter covers sends and reads, separate from congestion and fatal sends. |
 
 ## Other upstream-owned files
 

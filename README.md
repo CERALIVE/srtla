@@ -212,13 +212,19 @@ The main epoll loop answers the scrape, so this costs no extra thread and takes 
 
 The endpoint listens on `127.0.0.1` by default because nothing authenticates it. `--metrics_bind ::` binds every interface for both IPv4 and IPv6, which is what a container needs, and `--metrics_bind 0.0.0.0` binds IPv4 only. Put a firewall in front of either one. The address has to be numeric: `--metrics_bind localhost` logs an error at startup and leaves the endpoint off while the receiver keeps running.
 
-Always exported: traffic counters (`srtla_packets_received_total`, `srtla_forwarded_packets_total`, `srtla_srt_packets_received_total` and others), registration outcomes (`srtla_group_registrations_total`, `srtla_group_registrations_rejected_total{reason}`), teardowns (`srtla_groups_removed_total{reason}`), forwarding to the SRT server (`srtla_forward_dropped_total` for packets dropped on a full send buffer, which SRT recovers once a later packet exposes the gap, `srtla_forward_errors_total` for failures that end the group), auth throttling (`srtla_auth_failures_total`, `srtla_auth_sources_blocked`), NAK handling, connection recovery, send errors, and live gauges for groups and connections.
+Always exported: traffic counters (`srtla_packets_received_total`, `srtla_forwarded_packets_total`, `srtla_srt_packets_received_total` and others), registration outcomes (`srtla_group_registrations_total`, `srtla_group_registrations_rejected_total{reason}`), teardowns (`srtla_groups_removed_total{reason}`), auth throttling (`srtla_auth_failures_total`, `srtla_auth_sources_blocked`), NAK handling, connection recovery, send errors, and live gauges for groups and connections.
+
+`srtla_forwarded_packets_total` and `srtla_forwarded_bytes_total` still count packets sent while the SRT server is gone, so both can look healthy during a crash. Check the refusals next to them. Do not subtract one from the other: one refusal can stand for more than one lost packet.
+
+- `srtla_srt_refused_total`: nothing is listening on the SRT server's port. The bond stays registered. Check the server.
+- `srtla_forward_dropped_total`: packets dropped on a transient send failure, such as a full send buffer. SRT recovers them once a later packet exposes the gap.
+- `srtla_forward_errors_total`: failures that ended the group.
 
 Divide `srtla_packets_received_total` by `srtla_recv_batches_total` for the receive loop fill ratio. A climbing ratio means `recvmmsg()` is returning fuller batches as the loop approaches saturation. That is the first number worth checking when a receiver feels slow.
 
 `--metrics_detail` adds per-connection series (`srtla_conn_*`: bytes, packets, loss, weight, error points, RTT, window, in-flight, sender bitrate, idle time) labelled `group`, the group's local SRT port, and `remote`, the client address. These are what explain bonding behavior instead of just reporting it. Every reconnect creates a new `remote` label value, so watch series cardinality before enabling this on a busy receiver.
 
-`docs/grafana-dashboard.json` covers every exported metric across 20 panels. Import it and pick your Prometheus data source. The per-connection panels sit in a collapsed row at the bottom and stay empty unless `--metrics_detail` is on.
+`docs/grafana-dashboard.json` covers every exported metric across 25 panels in four rows. Import it and pick your Prometheus data source. The per-connection panels sit in a collapsed row at the bottom and stay empty unless `--metrics_detail` is on.
 
 ## Socket Information
 
@@ -227,11 +233,10 @@ srtla_rec creates information files about active connections under `/tmp/srtla-g
 ## CERALIVE layer
 
 This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
-[irlserver/srtla](https://github.com/irlserver/srtla). The README outside this
-section is unchanged from the last merged upstream commit. See
-[upstream provenance](docs/agents/upstream-provenance.md) for that commit and the
-two inherited source differences, and [`AGENTS.md`](AGENTS.md) for the maintainer
-contract.
+[irlserver/srtla](https://github.com/irlserver/srtla). See
+[upstream provenance](docs/agents/upstream-provenance.md) for the fork differences,
+including the server-refusal behavior described in the metrics section, and
+[`AGENTS.md`](AGENTS.md) for the maintainer contract.
 
 ### Receiver only
 

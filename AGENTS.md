@@ -32,8 +32,8 @@ The CERALIVE layer:
 
 ## UPSTREAM RELATIONSHIP
 
-Keep `src/` unchanged in non-sync PRs. See [engineering docs](docs/agents/README.md)
-for the fork base, last merged upstream commit, and the two inherited exceptions.
+Keep `src/` unchanged in non-sync PRs except for the approved server-refusal
+change. See [provenance](docs/agents/upstream-provenance.md) for its exact files.
 
 Only one permanent remote, `origin` (`CERALIVE/srtla`). Upstream is a **transient**
 remote named `irlserver`: add, fetch with an explicit refspec, pin-verify the SHA, merge
@@ -41,17 +41,18 @@ with a true merge commit, remove the remote before any push or PR. Merges are **
 and deliberate**; no auto-sync, no bots, no scheduled update PRs. `compat-matrix.yml`'s
 weekly `upstream-drift` job only *reports* new upstream commits; it changes nothing.
 
-A behaviour change to the receiver goes upstream first, or ships as a build-time patch
-under `tests/compat/patches/` while it is being measured. It does not land in `src/`.
+Receiver changes go upstream first or stay in `tests/compat/patches/` for measurement.
+The sole approved fork change keeps the bond when the SRT server is gone, handles that
+server's queued packets before forgetting its session, and counts refusals. No wire change.
 The D21 keepalive-cadence patch is the model: `git apply --check` passes forward and
-fails in reverse, and CI checks exactly that.
+fails in reverse. CI checks forward application only.
 
 ## BUILD / GATE
 
 ```bash
 git submodule update --init                       # deps/argparse
 cmake -B build && cmake --build build
-ctest --test-dir build --output-on-failure        # GTest harness
+ctest --test-dir build --output-on-failure        # GTest harness + upstream's 2 assert() programs
 cmake --install build --prefix /tmp/p && ls /tmp/p/bin   # must print: srtla_rec
 bash tests/workflow-contracts.sh && bash tests/workflow-contracts-negative.sh
 bash tests/compat/run-matrix.sh --validate-only
@@ -133,12 +134,11 @@ Do not weaken a job to get green, and do not add a workflow that publishes anyth
 
 Rule A: a behaviour or structure change updates `AGENTS.md` and `README.md` in the
 same PR. `README.md` is upstream's text plus one appended `CERALIVE layer` section; edit
-only that section.
+only that section except for the server-refusal metrics correction.
 
 ## ANTI-PATTERNS
 
-- **No fork-local edits to `src/`.** Ports of
-  receiver behaviour go upstream or into `tests/compat/patches/`.
+- **No other fork-local edits to `src/`.** Follow the upstream rule above.
 - **No releases.** No `v*` tags, no GitHub releases, no `.deb`, no tarballs, no
   checksum files, no `publish-*` workflow. Consumers build from a git ref. Do not bump
   `project(srtla_rec VERSION …)`; there is nothing to version.

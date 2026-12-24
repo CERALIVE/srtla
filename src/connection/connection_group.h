@@ -46,6 +46,8 @@ public:
     // connection rather than a legitimate end-of-stream.
     bool is_established() const { return established_; }
     void mark_established() { established_ = true; }
+    // The SRT server is gone, so the next session has to be accepted again.
+    void clear_established() { established_ = false; }
 
     int srt_socket() const { return srt_sock_; }
     void set_srt_socket(int sock);
