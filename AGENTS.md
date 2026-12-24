@@ -43,7 +43,8 @@ weekly `upstream-drift` job only *reports* new upstream commits; it changes noth
 
 Receiver changes go upstream first or stay in `tests/compat/patches/` for measurement.
 The sole approved fork change keeps the bond when the SRT server is gone, handles that
-server's queued packets before forgetting its session, and counts refusals. No wire change.
+server's queued packets before forgetting its session, tells its later packets apart by
+SRT session, and counts refusals. No wire change.
 The D21 keepalive-cadence patch is the model: `git apply --check` passes forward and
 fails in reverse. CI checks forward application only.
 

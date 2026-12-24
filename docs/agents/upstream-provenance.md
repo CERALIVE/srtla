@@ -33,7 +33,7 @@ change for this fix. Other non-sync PRs still require an empty `src/` diff.
 
 | Paths | Reason |
 |---|---|
-| `src/protocol/srt_handler.cpp`, `src/protocol/srt_handler.h`, `src/connection/connection_group.h` | Keep uplinks on refusal, handle the old server's queued packets before forgetting its session, limit warnings and tolerate transient reads. |
+| `src/protocol/srt_handler.cpp`, `src/protocol/srt_handler.h`, `src/connection/connection_group.h` | Keep uplinks on refusal, handle the old server's queued packets before forgetting its session, tell its later packets apart by SRT session and packet number, limit warnings and tolerate transient reads. |
 | `src/protocol/forward_policy.h`, `src/protocol/test_forward_policy.cpp` | Distinguish refusal from congestion and fatal errors. |
 | `src/metrics/prometheus.h`, `src/metrics/prometheus.cpp` | One refusal counter covers sends and reads, separate from congestion and fatal sends. |
 
