@@ -11,6 +11,10 @@ FetchContent_MakeAvailable(googletest)
 
 include(GoogleTest)
 
+# Upstream's assert() programs, defined and built in the top-level CMakeLists.txt.
+add_test(NAME metrics COMMAND test_metrics)
+add_test(NAME forward_policy COMMAND test_forward_policy)
+
 # Helper: create a GTest executable with consistent settings.
 function(srtla_add_test name)
   add_executable(${name} ${ARGN})
@@ -75,6 +79,12 @@ gtest_discover_tests(test_ghost_group_eviction TEST_PREFIX "ghost_group.")
 # Timeout / cleanup via ConnectionRegistry::cleanup_inactive().
 srtla_add_test(test_timeout_cleanup test_timeout_cleanup.cpp)
 target_link_libraries(test_timeout_cleanup PRIVATE rec_obj common_obj)
+
+# The SRT server stops and restarts: which packets belong to the old session,
+# and what keeps or ends the group.
+srtla_add_test(test_server_refusal test_server_refusal.cpp)
+target_link_libraries(test_server_refusal PRIVATE rec_obj common_obj spdlog::spdlog)
+target_link_options(test_server_refusal PRIVATE "LINKER:--wrap=get_ms,--wrap=recv")
 
 # Extended-keepalive parsing semantics: pins parse_keepalive_conn_info() and
 # the supports_extended_keepalives split (including the zero-value edge).

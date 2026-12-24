@@ -6,8 +6,10 @@
 #include "forward_policy.h"
 
 using srtla::protocol::is_transient_forward_error;
+using srtla::protocol::is_server_refusal;
 
-// Checks which send() errors drop the packet (true) and which end the group (false).
+// Checks which send() errors drop the packet, which mean the SRT server is gone,
+// and which end the group (neither).
 int main() {
     // Send buffer momentarily full: drop the packet, keep the group.
     assert(is_transient_forward_error(EAGAIN));
@@ -15,8 +17,14 @@ int main() {
     assert(is_transient_forward_error(ENOBUFS));
     assert(is_transient_forward_error(EINTR));
 
-    // The SRT server is gone or the socket is broken: end the group as before.
+    // The SRT server is gone: keep the group, but this is not congestion.
+    assert(is_server_refusal(ECONNREFUSED));
     assert(!is_transient_forward_error(ECONNREFUSED));
+    for (int err : {EAGAIN, ENOBUFS, EINTR, EBADF, ENOTCONN, EMSGSIZE, 0}) {
+        assert(!is_server_refusal(err));
+    }
+
+    // The socket is broken: end the group as before.
     assert(!is_transient_forward_error(EBADF));
     assert(!is_transient_forward_error(ENOTCONN));
     assert(!is_transient_forward_error(EMSGSIZE));

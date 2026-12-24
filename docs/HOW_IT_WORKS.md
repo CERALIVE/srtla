@@ -94,6 +94,17 @@ The receiver:
 7. Throttles registrations per source IP after repeated SRT authentication failures
    (`AUTH_FAIL_*` in `src/receiver_config.h`)
 
+If the SRT server goes away, the receiver keeps the bond and its UDP socket, so the
+sender can log in again over the same links. It first relays what the old server had
+already queued, then forgets that session, so an old ACK or SHUTDOWN is not taken for
+the next one. Silent links still expire.
+
+This has two limits. The SRT server has to run on the same host, because packets from a
+remote server can still arrive after the receiver noticed that it is gone. And the
+receiver only notices when it sends something while the server is away. If nothing is
+sent during a restart, the old session still counts, and a login that the new server
+accepts and then closes is not counted as a failed login.
+
 The main loop is `epoll`-driven and single-threaded. The Prometheus endpoint is
 answered from the same loop, so scraping costs no extra thread and takes no locks.
 

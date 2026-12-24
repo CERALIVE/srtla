@@ -388,6 +388,7 @@ The first numbers worth reading during an incident:
 | `srtla_group_registrations_rejected_total{reason}` | why senders are being turned away: `throttled`, `table_full`, `duplicate_address`, `send_error` |
 | `srtla_conn_registrations_rejected_total{reason}` | per-link joins refused: `no_group`, `group_mismatch`, `max_conns`, `send_error` |
 | `srtla_groups_removed_total{reason}` | `idle_timeout`, `auth_failed`, `srt_error`, `evicted` |
+| `srtla_srt_refused_total` | nothing is listening on the SRT server's port. The bond is kept, and `srtla_forwarded_packets_total` keeps counting meanwhile |
 | `srtla_auth_failures_total`, `srtla_auth_sources_blocked` | the SRT-auth throttle is tripping |
 | `srtla_packets_received_total` / `srtla_recv_batches_total` | receive-loop fill ratio; climbing means the loop is nearing saturation |
 | `srtla_conn_*` (with `--metrics_detail`) | per-link RTT, window, in-flight, weight, loss, and whether the sender sends extended keepalives |
@@ -421,7 +422,7 @@ sharing its public IP with it.
 |---------|-----|
 | Wrong stream ID / passphrase on the sender | Fix the encoder's SRT URL; the block clears itself after the cooldown |
 | Many broadcasters behind one NAT | Give them distinct public IPs, or accept the shared blast radius |
-| Downstream SRT server down | The rejects are its handshake failures; fix the server first |
+| Downstream SRT server down | Not a cause of this block: a missing server is not a failed login. Check `srtla_srt_refused_total` and start the server |
 
 The thresholds live in `src/receiver_config.h`. They are upstream's values and this repo
 does not change them.

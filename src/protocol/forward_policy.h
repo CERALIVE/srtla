@@ -22,8 +22,9 @@ namespace srtla::protocol {
 // could cause, and before this change that packet was lost together with the
 // whole group.
 //
-// Anything else (e.g. ECONNREFUSED after the SRT server went away) is not
-// something another packet can recover from, and still ends the group.
+// ECONNREFUSED is not transient but does not end the group either, see
+// is_server_refusal(). Anything else is not something another packet can
+// recover from, and still ends the group.
 // Returns true when a failed forward should drop the packet and keep the group.
 inline bool is_transient_forward_error(int err) {
     switch (err) {
@@ -37,6 +38,12 @@ inline bool is_transient_forward_error(int err) {
     default:
         return false;
     }
+}
+
+// Nothing listens on the SRT server's port. The packet is lost, but the client's
+// links are fine and can carry a new session as soon as the server is back.
+inline bool is_server_refusal(int err) {
+    return err == ECONNREFUSED;
 }
 
 } // namespace srtla::protocol

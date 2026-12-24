@@ -19,10 +19,15 @@ public:
 
     void handle_srt_data(connection::ConnectionGroupPtr group);
     // Returns false only when the group was torn down. A packet dropped
-    // because the SRT socket's send buffer was full returns true.
+    // because the SRT socket's send buffer was full, or because the SRT server
+    // is gone, returns true.
     bool forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length);
 
 private:
+    // Reads one packet, or everything queued once the SRT server is gone.
+    // Both return false when the group was torn down.
+    bool read_srt_socket(connection::ConnectionGroupPtr group, bool server_gone);
+    bool handle_srt_packet(connection::ConnectionGroupPtr group, char *buf, int n);
     bool ensure_group_socket(connection::ConnectionGroupPtr group);
     // reason labels the srtla_groups_removed_total counter for this teardown.
     void remove_group(connection::ConnectionGroupPtr group,

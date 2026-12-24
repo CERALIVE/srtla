@@ -58,6 +58,28 @@ void log_forward_drop(const void *group, int err) {
     last_log_ms = now_ms;
 }
 
+// Reads allowed to empty the socket after the SRT server went away. A server
+// sends about 100 packets a second, so a real queue is far shorter.
+constexpr int kMaxDrainReads = 10000;
+
+// Counts a refusal and logs at most once per kForwardDropLogIntervalMs for the
+// whole process: every group loses the same server.
+void note_server_refusal() {
+    metrics::inc(metrics::SRT_REFUSED);
+
+    static uint64_t refusals = 0;
+    static uint64_t next_log_ms = 0;
+    ++refusals;
+    uint64_t now_ms = 0;
+    if (get_ms(&now_ms) != 0 || now_ms < next_log_ms) {
+        return;
+    }
+    spdlog::warn("SRT server unavailable; keeping bond groups. {} refusal{} since the last report "
+                 "(running total: srtla_srt_refused_total)", refusals, refusals == 1 ? "" : "s");
+    refusals = 0;
+    next_log_ms = now_ms + kForwardDropLogIntervalMs;
+}
+
 } // namespace
 
 SRTHandler::SRTHandler(int srtla_socket,
@@ -73,8 +95,53 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
         return;
     }
 
+    read_srt_socket(group, false);
+}
+
+// The kernel reports a refusal ahead of packets the old server had already
+// queued, and a send takes that error instead of reaching a new server. So all
+// that is queued here is from the old server: handle it while its session still
+// counts, and only then forget that session. Otherwise an old ACK would
+// establish the next session, and an old SHUTDOWN would look like its rejection.
+//
+// Two limits. The server has to run on this host: packets from a remote one can
+// still arrive after the drain. And without a refusal there is no drain: if
+// nothing was sent during a restart, the old session still counts, so a login
+// that the new server closes is not counted as rejected.
+bool SRTHandler::read_srt_socket(connection::ConnectionGroupPtr group, bool server_gone) {
     char buf[MTU];
-    int n = recv(group->srt_socket(), buf, MTU, 0);
+    for (int reads = 0; reads < kMaxDrainReads; ++reads) {
+        const int n = recv(group->srt_socket(), buf, MTU, 0);
+        const int err = n < 0 ? errno : 0;
+        if (is_server_refusal(err)) {
+            note_server_refusal();
+            if (!server_gone) {
+                return read_srt_socket(group, true); // The same drain as after a send.
+            }
+        } else if (err == EAGAIN || err == EWOULDBLOCK) {
+            // Nothing left, or a send already took the error and the queue.
+            if (server_gone) {
+                group->clear_established();
+            }
+            return true;
+        } else if (!is_transient_forward_error(err) && !handle_srt_packet(group, buf, n)) {
+            return false;
+        }
+        // EINTR and ENOBUFS (no memory for this call) took nothing from the
+        // queue and do not say that it is empty, so a drain reads again.
+        if (!server_gone) {
+            return true;
+        }
+    }
+
+    // What is left could be mistaken for the next session: end the group instead.
+    spdlog::error("[Group: {}] Failed to empty the SRT sock after the SRT server went away, terminating the group",
+                  static_cast<void *>(group.get()));
+    remove_group(group);
+    return false;
+}
+
+bool SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *buf, int n) {
     if (n >= SRT_MIN_LEN) {
         metrics::inc(metrics::SRT_PACKETS_RECEIVED);
         metrics::inc(metrics::SRT_BYTES_RECEIVED, static_cast<uint64_t>(n));
@@ -83,7 +150,7 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
         spdlog::error("[Group: {}] Failed to read the SRT sock, terminating the group",
                       static_cast<void *>(group.get()));
         remove_group(group);
-        return;
+        return false;
     }
 
     // An SRT ACK from the server means media is flowing: the connection was
@@ -119,7 +186,7 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
         size_t num_conns = connections.size();
 
         if (num_conns == 0) {
-            return;
+            return true;
         }
 
         // Use sendmmsg to send to all connections in a single syscall
@@ -156,7 +223,7 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
                          static_cast<void *>(group.get()), sent, msg_count);
         }
     } else {
-        int ret = pad_sendto(srtla_socket_, &buf, n, 0,
+        int ret = pad_sendto(srtla_socket_, buf, n, 0,
                          reinterpret_cast<const struct sockaddr *>(&group->last_address()), sizeof(struct sockaddr_storage));
         if (ret != n) {
             metrics::inc(metrics::SEND_ERR_DOWNSTREAM);
@@ -177,12 +244,15 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
         spdlog::info("[Group: {}] Tearing down failed-auth group",
                      static_cast<void *>(group.get()));
         remove_group(group, metrics::GROUPS_REMOVED_AUTH);
+        return false;
     }
+    return true;
 }
 
 // Sends one client packet to the SRT server on the group's socket. A transient
-// failure drops the packet and keeps the group (forward_policy.h); any other
-// failure ends the group. Returns false only when the group was removed.
+// failure or a missing server drops the packet and keeps the group
+// (forward_policy.h); any other failure ends the group. Returns false only when
+// the group was removed.
 bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, const char *buffer, int length) {
     if (!ensure_group_socket(group)) {
         return false;
@@ -196,6 +266,10 @@ bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, con
     }
 
     int err = errno;
+    if (ret < 0 && is_server_refusal(err)) {
+        note_server_refusal();
+        return read_srt_socket(group, true);
+    }
     if (ret < 0 && is_transient_forward_error(err)) {
         // Drop this one packet and keep the group: SRT recovers it by
         // retransmission (see forward_policy.h).
