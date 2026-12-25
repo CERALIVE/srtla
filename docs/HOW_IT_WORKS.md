@@ -97,13 +97,27 @@ The receiver:
 If the SRT server goes away, the receiver keeps the bond and its UDP socket, so the
 sender can log in again over the same links. It first relays what the old server had
 already queued, then forgets that session, so an old ACK or SHUTDOWN is not taken for
-the next one. Silent links still expire.
+the next one. A server on another host can still have packets on the way after that. The
+receiver tells them apart by their SRT session and packet number: a late ACK does not
+count for the next session, and a late SHUTDOWN does not end the bond if the server had
+confirmed media of that session. Silent links still expire.
 
-This has two limits. The SRT server has to run on the same host, because packets from a
-remote server can still arrive after the receiver noticed that it is gone. And the
-receiver only notices when it sends something while the server is away. If nothing is
-sent during a restart, the old session still counts, and a login that the new server
-accepts and then closes is not counted as a failed login.
+This has limits:
+
+- The receiver only notices an outage when a packet that it sent is refused. Until then
+  the old session still counts. If nothing is sent during a restart, a login that the new
+  server accepts and then closes is not counted as a failed login.
+- If the port refuses packets for a moment while the server keeps running, for example
+  because of a firewall, the session goes on. But until the server confirms a packet that
+  was sent after that, a new login that it closes counts as failed and ends the bond.
+- If the server goes away right after it answered a login, before the receiver saw it
+  confirm any media, its SHUTDOWN counts as a failed login and ends the bond.
+- A failed login is not counted if its SHUTDOWN arrives after the server has confirmed
+  media of a later login.
+- The receiver remembers the last eight sessions of a bond and tells them apart by the
+  encoder's session id. If more logins were answered since, or if two servers answered a
+  login with the same id, for example because the encoder uses one id for every login,
+  late packets still count for the current session.
 
 The main loop is `epoll`-driven and single-threaded. The Prometheus endpoint is
 answered from the same loop, so scraping costs no extra thread and takes no locks.

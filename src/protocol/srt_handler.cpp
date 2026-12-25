@@ -16,6 +16,7 @@ static inline int is_srt_handshake(const void *pkt, int n) {
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <optional>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -56,6 +57,23 @@ void log_forward_drop(const void *group, int err) {
                  group, strerror(err), dropped_since_log);
     dropped_since_log = 0;
     last_log_ms = now_ms;
+}
+
+// The answer that completes a login. It carries the server's id for the session.
+bool is_login_answer(const char *buf, int n) {
+    constexpr uint32_t kConclusion = 0xffffffff;
+    return is_srt_handshake(buf, n) && n >= static_cast<int>(sizeof(srt_handshake_t)) &&
+           reinterpret_cast<const srt_handshake_t *>(buf)->handshake_type == kConclusion;
+}
+
+// The last packet that an SRT ACK confirms: the one before the number it names.
+std::optional<uint32_t> acked_sn(const char *buf, int n) {
+    if (n < SRT_MIN_LEN + static_cast<int>(sizeof(uint32_t))) {
+        return std::nullopt;
+    }
+    uint32_t next = 0;
+    std::memcpy(&next, buf + SRT_MIN_LEN, sizeof(next));
+    return ntohl(next) - 1;
 }
 
 // Reads allowed to empty the socket after the SRT server went away. A server
@@ -99,15 +117,15 @@ void SRTHandler::handle_srt_data(connection::ConnectionGroupPtr group) {
 }
 
 // The kernel reports a refusal ahead of packets the old server had already
-// queued, and a send takes that error instead of reaching a new server. So all
-// that is queued here is from the old server: handle it while its session still
-// counts, and only then forget that session. Otherwise an old ACK would
-// establish the next session, and an old SHUTDOWN would look like its rejection.
+// queued, and a send takes that error instead of reaching a new server. So with
+// a server on this host, all that is queued here is from the old one: handle it
+// while its session still counts, and only then forget that session. Otherwise
+// an old ACK would establish the next session, and an old SHUTDOWN would look
+// like its rejection.
 //
-// Two limits. The server has to run on this host: packets from a remote one can
-// still arrive after the drain. And without a refusal there is no drain: if
-// nothing was sent during a restart, the old session still counts, so a login
-// that the new server closes is not counted as rejected.
+// Packets from a server on another host can still arrive after the drain. The
+// group tells them apart by their session. docs/HOW_IT_WORKS.md lists the cases
+// that neither the drain nor the session covers.
 bool SRTHandler::read_srt_socket(connection::ConnectionGroupPtr group, bool server_gone) {
     char buf[MTU];
     for (int reads = 0; reads < kMaxDrainReads; ++reads) {
@@ -153,11 +171,16 @@ bool SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
         return false;
     }
 
+    const uint32_t client_id = reinterpret_cast<const srt_header_t *>(buf)->dest_id;
+    if (is_login_answer(buf, n)) {
+        group->add_session(client_id, reinterpret_cast<const srt_handshake_t *>(buf)->source_id);
+    }
+
     // An SRT ACK from the server means media is flowing: the connection was
     // accepted and stream auth passed. Mark the group established so a later
     // SHUTDOWN is treated as a normal end-of-stream rather than a rejection.
     if (is_srt_ack(buf, n)) {
-        group->mark_established();
+        group->note_ack(client_id, acked_sn(buf, n));
     }
 
     // Detect a failed/rejected connection and throttle the source IP. Two
@@ -167,7 +190,7 @@ bool SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
     // auth failed. We still relay the packet below so the client sees it, then
     // tear the group down (see end of function).
     bool failed_auth = is_srt_handshake_reject(buf, n) ||
-                       (is_srt_shutdown(buf, n) && !group->is_established());
+                       (is_srt_shutdown(buf, n) && group->is_rejection(client_id));
     if (failed_auth) {
         // Stamp the failure on the clock register_group() and cleanup() read it
         // back with, get_seconds() (CLOCK_MONOTONIC_COARSE). Wall-clock time here
@@ -262,6 +285,10 @@ bool SRTHandler::forward_to_srt_server(connection::ConnectionGroupPtr group, con
     if (ret == length) {
         metrics::inc(metrics::FORWARDED_PACKETS);
         metrics::inc(metrics::FORWARDED_BYTES, static_cast<uint64_t>(length));
+        const int32_t sn = get_srt_sn(const_cast<char *>(buffer), length);
+        if (sn >= 0) {
+            group->note_sent(reinterpret_cast<const srt_header_t *>(buffer)->dest_id, sn);
+        }
         return true;
     }
 

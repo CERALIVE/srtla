@@ -157,6 +157,10 @@ protected:
 
     void refuse_one() {
         ASSERT_TRUE(forward_data());
+        ASSERT_NO_FATAL_FAILURE(expect_refusal());
+    }
+
+    void expect_refusal() {
         pollfd event {group->srt_socket(), 0, 0};
         ASSERT_EQ(poll(&event, 1, 500), 1);
         ASSERT_TRUE(event.revents & POLLERR);
@@ -516,6 +520,410 @@ TEST_P(RefusalPath, RestartedServerMayCloseAReplacementLogin) {
     ASSERT_NO_FATAL_FAILURE(reply(SRT_TYPE_SHUTDOWN, kThirdSession));
     EXPECT_EQ(failures(), failed);
     expect_retained();
+}
+
+// --- Packets that arrive after the drain -----------------------------------
+
+// A server on another host can be gone while its packets are still on the way.
+// The fake server uses session ids and packet numbers like a real one here.
+struct Session {
+    uint32_t client_id;
+    uint32_t server_id;
+    uint32_t next_sn; // Of the client's media.
+};
+
+class Sessions : public ServerRefusal {
+protected:
+    Session old{kOldSession, 0xa1, 0x7ffffffe}; // Starts over at 0 after 0x7fffffff.
+    Session next{kNewSession, 0xb2, 0x50000000}; // Older than that by number.
+    Session third{kThirdSession, 0xc3, 0x10};
+
+    // Also while the server refuses: then the packet was on the way for long.
+    void server_sends_packet(const void *packet, size_t length, uint16_t type, uint32_t id) {
+        ASSERT_EQ(sendto(server, packet, length, 0, reinterpret_cast<const sockaddr *>(&source), sizeof(source)),
+                  static_cast<ssize_t>(length));
+        sent.push_back({type, id, serial});
+    }
+
+    void server_answers(uint32_t client_id, uint32_t server_id, uint32_t handshake_type = 0xffffffff) {
+        srt_handshake_t packet {};
+        packet.header.type = htons(SRT_TYPE_HANDSHAKE);
+        packet.header.dest_id = htonl(client_id);
+        packet.header.timestamp = htonl(++serial);
+        packet.handshake_type = htonl(handshake_type);
+        packet.source_id = htonl(server_id);
+        server_sends_packet(&packet, sizeof(packet), SRT_TYPE_HANDSHAKE, client_id);
+    }
+
+    void server_acks(uint32_t client_id, uint32_t next_sn) {
+        const uint32_t packet[] = {htonl(SRT_TYPE_ACK << 16), 0, htonl(++serial), htonl(client_id),
+                                   htonl(next_sn & 0x7fffffff)};
+        server_sends_packet(packet, sizeof(packet), SRT_TYPE_ACK, client_id);
+    }
+
+    // Confirms all that the client has sent.
+    void server_acks(const Session &session) { server_acks(session.client_id, session.next_sn); }
+
+    void server_closes(uint32_t client_id) {
+        const uint32_t packet[] = {htonl(SRT_TYPE_SHUTDOWN << 16), 0, htonl(++serial), htonl(client_id)};
+        server_sends_packet(packet, sizeof(packet), SRT_TYPE_SHUTDOWN, client_id);
+    }
+
+    void old_packet_arrives(uint16_t type) {
+        if (type == SRT_TYPE_ACK) {
+            ASSERT_NO_FATAL_FAILURE(server_acks(old));
+        } else {
+            ASSERT_NO_FATAL_FAILURE(server_closes(old.client_id));
+        }
+        read_all();
+    }
+
+    void log_in(const Session &session) {
+        ASSERT_NO_FATAL_FAILURE(login(session.client_id));
+        ASSERT_NO_FATAL_FAILURE(server_answers(session.client_id, session.server_id));
+        read_all();
+    }
+
+    bool forward_media(const Session &session, uint32_t sn) {
+        const uint32_t packet[] = {htonl(sn & 0x7fffffff), 0, 0, htonl(session.server_id)};
+        return handler->forward_to_srt_server(group, reinterpret_cast<const char *>(packet), sizeof(packet));
+    }
+
+    // The client sends media and the server gets it.
+    void stream(const Session &session, uint32_t sn) {
+        ASSERT_TRUE(forward_media(session, sn));
+        char received[MTU];
+        ASSERT_EQ(recv(server, received, sizeof(received), 0), static_cast<ssize_t>(SRT_MIN_LEN));
+    }
+    void stream(Session &session) { stream(session, session.next_sn++); }
+
+    void accept(Session &session) {
+        ASSERT_NO_FATAL_FAILURE(log_in(session));
+        ASSERT_NO_FATAL_FAILURE(stream(session));
+        ASSERT_NO_FATAL_FAILURE(server_acks(session));
+        read_all();
+        ASSERT_TRUE(group->is_established());
+    }
+
+    // The server goes away, which the client's packet sn meets.
+    void lose_server(const Session &session, uint32_t sn, By path) {
+        ASSERT_NO_FATAL_FAILURE(connect_server(address));
+        ASSERT_TRUE(forward_media(session, sn));
+        ASSERT_NO_FATAL_FAILURE(expect_refusal());
+        ASSERT_NO_FATAL_FAILURE(take_refusal(path));
+    }
+    void lose_server(Session &session, By path) { lose_server(session, session.next_sn++, path); }
+
+    void restart_server(Session &session, By path) {
+        ASSERT_NO_FATAL_FAILURE(lose_server(session, path));
+        ASSERT_NO_FATAL_FAILURE(connect_server(source));
+    }
+
+    void expect_rejected(const Session &session) {
+        const auto failed = failures();
+        ASSERT_NO_FATAL_FAILURE(server_closes(session.client_id));
+        read_all();
+        EXPECT_EQ(failures(), failed + 1);
+        EXPECT_FALSE(registered());
+    }
+
+    void expect_closed_normally(const Session &session) {
+        const auto failed = failures();
+        ASSERT_NO_FATAL_FAILURE(server_closes(session.client_id));
+        read_all();
+        EXPECT_EQ(failures(), failed);
+        expect_retained();
+    }
+};
+
+enum class When { ServerGone, BeforeLogin, AfterLogin, AfterMedia };
+
+std::string when_name(When when) {
+    return when == When::ServerGone    ? "ServerGone"
+           : when == When::BeforeLogin ? "BeforeLogin"
+           : when == When::AfterLogin  ? "AfterLogin"
+                                       : "AfterMedia";
+}
+
+class LatePacket : public Sessions, public testing::WithParamInterface<std::tuple<By, uint16_t, When>> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    Old, LatePacket,
+    testing::Combine(testing::Values(By::Receive, By::Send), testing::Values(SRT_TYPE_ACK, SRT_TYPE_SHUTDOWN),
+                     testing::Values(When::ServerGone, When::BeforeLogin, When::AfterLogin, When::AfterMedia)),
+    [](const auto &info) {
+        return std::string(std::get<1>(info.param) == SRT_TYPE_ACK ? "Ack" : "Closed") + "_By" +
+               path_name(std::get<0>(info.param)) + "_" + when_name(std::get<2>(info.param));
+    });
+
+TEST_P(LatePacket, DoesNotTouchTheNextSession) {
+    const auto [path, type, when] = GetParam();
+    ASSERT_NO_FATAL_FAILURE(start_server());
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(lose_server(old, path));
+    const auto failed = failures();
+    if (when == When::ServerGone) {
+        ASSERT_NO_FATAL_FAILURE(old_packet_arrives(type));
+    }
+    ASSERT_NO_FATAL_FAILURE(connect_server(source));
+    if (when == When::BeforeLogin) {
+        ASSERT_NO_FATAL_FAILURE(old_packet_arrives(type));
+    }
+    ASSERT_NO_FATAL_FAILURE(expect_retained());
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    if (when == When::AfterLogin) {
+        ASSERT_NO_FATAL_FAILURE(old_packet_arrives(type));
+        ASSERT_NO_FATAL_FAILURE(expect_retained());
+    }
+    ASSERT_NO_FATAL_FAILURE(stream(next));
+    if (when == When::AfterMedia) {
+        ASSERT_NO_FATAL_FAILURE(old_packet_arrives(type));
+    }
+
+    ASSERT_NO_FATAL_FAILURE(expect_retained());
+    EXPECT_FALSE(group->is_established());
+    EXPECT_EQ(failures(), failed);
+    expect_relayed();
+    expect_rejected(next);
+}
+
+class LateSession : public Sessions, public testing::WithParamInterface<By> {
+protected:
+    void SetUp() override {
+        ASSERT_NO_FATAL_FAILURE(Sessions::SetUp());
+        ASSERT_NO_FATAL_FAILURE(start_server());
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(Taken, LateSession, testing::Values(By::Receive, By::Send),
+                         [](const auto &info) { return "By" + path_name(info.param); });
+
+TEST_P(LateSession, FirstAckAndClosedCanBothBeLate) {
+    ASSERT_NO_FATAL_FAILURE(log_in(old));
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(expect_closed_normally(old));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    expect_rejected(next);
+}
+
+TEST_P(LateSession, LateRejectionStillCounts) {
+    ASSERT_NO_FATAL_FAILURE(log_in(old));
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    expect_rejected(old);
+}
+
+// The client logs in again while the server still has its last session.
+TEST_P(LateSession, ClosingTwoSessionsBeforeTheRefusalIsNormal) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(accept(next));
+    const auto failed = failures();
+    ASSERT_NO_FATAL_FAILURE(server_closes(old.client_id));
+    ASSERT_NO_FATAL_FAILURE(server_closes(next.client_id));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    read_all();
+    EXPECT_EQ(failures(), failed);
+    ASSERT_NO_FATAL_FAILURE(expect_retained());
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+TEST_P(LateSession, ClosingAReplacementLoginBeforeTheRefusalIsNormal) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    const auto failed = failures();
+    ASSERT_NO_FATAL_FAILURE(login(next.client_id));
+    ASSERT_NO_FATAL_FAILURE(server_answers(next.client_id, next.server_id));
+    ASSERT_NO_FATAL_FAILURE(server_closes(next.client_id));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    read_all();
+    EXPECT_EQ(failures(), failed);
+    ASSERT_NO_FATAL_FAILURE(expect_retained());
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+TEST_P(LateSession, ClosingTwoSessionsAfterTheRefusalIsNormal) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(accept(next));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_normally(old));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_normally(next));
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+// libsrt repeats a session's last ACK until the client answers it.
+TEST_P(LateSession, RepeatedAckOfAReplacedSessionBeforeTheRefusalProvesNothing) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(accept(next));
+    ASSERT_NO_FATAL_FAILURE(server_acks(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    read_all();
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+TEST_P(LateSession, RepeatedAckOfAReplacedSessionAfterTheRefusalProvesNothing) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(accept(next));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+TEST_P(LateSession, RejectedLoginCountsAfterTheNextOneIsAnswered) {
+    ASSERT_NO_FATAL_FAILURE(log_in(old));
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(server_acks(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(next);
+}
+
+// libsrt closes a rejected login of an old client with id 0.
+TEST_P(LateSession, PacketWithoutASessionIdHidesNoRejection) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(server_closes(0));
+    read_all();
+    ASSERT_NO_FATAL_FAILURE(expect_retained());
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    expect_rejected(next);
+}
+
+TEST_P(LateSession, RejectedLoginWithAReusedIdCounts) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(log_in({old.client_id, next.server_id, next.next_sn}));
+    expect_rejected(old);
+}
+
+TEST_P(LateSession, AckAfterASecondOutageProvesNothing) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    ASSERT_NO_FATAL_FAILURE(stream(third));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    expect_rejected(third);
+}
+
+TEST_P(LateSession, ClosedAfterASecondOutageIsNormal) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(expect_closed_normally(old));
+    ASSERT_NO_FATAL_FAILURE(log_in(third));
+    expect_rejected(third);
+}
+
+// Induction, the first half of a login, is answered with the client's own id.
+TEST_P(LateSession, RepeatedAnswersAreNotANewLogin) {
+    constexpr uint32_t kInduction = 1;
+    ASSERT_NO_FATAL_FAILURE(server_answers(old.client_id, old.client_id, kInduction));
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(server_answers(old.client_id, old.client_id, kInduction));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(server_answers(old.client_id, old.server_id));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    EXPECT_FALSE(group->is_established());
+    expect_closed_normally(old);
+}
+
+TEST_P(LateSession, EightSessionsAreRemembered) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    for (uint32_t i = 1; i < 8; ++i) {
+        ASSERT_NO_FATAL_FAILURE(log_in({0x7000 + i, 0xd0 + i, 0}));
+    }
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    expect_closed_normally(old);
+}
+
+// --- A short refusal of a running server, for example by a firewall --------
+
+TEST_P(LateSession, OnlyAnAckForANewerPacketProvesThatTheServerRuns) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    }
+    ASSERT_EQ(old.next_sn & 0x7fffffff, 2u); // Refused: 0x7fffffff, 0 and 1.
+    for (uint32_t next_sn : {0x7fffffff, 0, 1, 2}) {
+        ASSERT_NO_FATAL_FAILURE(server_acks(old.client_id, next_sn));
+        read_all();
+        EXPECT_FALSE(group->is_established()) << next_sn;
+    }
+    ASSERT_NO_FATAL_FAILURE(reply(SRT_TYPE_ACK, old.client_id)); // Without a number.
+    EXPECT_FALSE(group->is_established());
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(server_acks(old));
+    read_all();
+    EXPECT_TRUE(group->is_established());
+
+    // So this server may close a replacement login.
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    expect_closed_normally(next);
+}
+
+TEST_P(LateSession, AckForAPacketSentAgainProvesNothing) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    const uint32_t first_sn = old.next_sn;
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(lose_server(old, first_sn, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(connect_server(source));
+    ASSERT_NO_FATAL_FAILURE(stream(old, first_sn));
+    ASSERT_NO_FATAL_FAILURE(old_packet_arrives(SRT_TYPE_ACK));
+    EXPECT_FALSE(group->is_established());
+}
+
+TEST_P(LateSession, ReplacedSessionCanProveItToo) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(restart_server(old, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(stream(old));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(stream(next));
+    ASSERT_NO_FATAL_FAILURE(server_acks(old));
+    read_all();
+    EXPECT_TRUE(group->is_established());
+    expect_closed_normally(next);
+}
+
+TEST_P(LateSession, FirstPacketAfterTheRefusalProvesIt) {
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(connect_server(address));
+    ASSERT_TRUE(forward_handshake(next.client_id)); // Not media, so it has no number.
+    ASSERT_NO_FATAL_FAILURE(expect_refusal());
+    ASSERT_NO_FATAL_FAILURE(take_refusal(GetParam()));
+    ASSERT_NO_FATAL_FAILURE(connect_server(source));
+    ASSERT_NO_FATAL_FAILURE(stream(next));
+    ASSERT_NO_FATAL_FAILURE(server_acks(next));
+    read_all();
+    EXPECT_TRUE(group->is_established());
+}
+
+// The numbers of two sessions have nothing to do with each other.
+TEST_P(LateSession, LatePacketOfTheOldSessionDoesNotHideTheProof) {
+    ASSERT_NO_FATAL_FAILURE(accept(old));
+    ASSERT_NO_FATAL_FAILURE(log_in(next));
+    ASSERT_NO_FATAL_FAILURE(stream(old)); // Over a slow link.
+    ASSERT_NO_FATAL_FAILURE(stream(next));
+    ASSERT_NO_FATAL_FAILURE(restart_server(next, GetParam()));
+    ASSERT_NO_FATAL_FAILURE(stream(next));
+    ASSERT_NO_FATAL_FAILURE(server_acks(next));
+    read_all();
+    EXPECT_TRUE(group->is_established());
 }
 
 // --- Keeping and ending the group ------------------------------------------
