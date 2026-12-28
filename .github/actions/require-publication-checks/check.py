@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 REQUIRED = {
     "build-check.yml": ("Build amd64", "Build arm64"),
     "static-analysis.yml": ("clang-tidy", "test"),
+    "compat-matrix.yml": ("Blocking tier",),
 }
 
 
@@ -62,11 +63,12 @@ def actions_get(path, **query):
 
 def main():
     sha = os.environ["GITHUB_SHA"]
-    until = time.monotonic() + 20 * 60
+    # Allow for cold sender image builds and queued matrix legs.
+    until = time.monotonic() + 60 * 60
     while True:
         pending = pending_checks(actions_get, sha)
         if not pending:
-            print(f"Build Check and Static Analysis passed for {sha}", flush=True)
+            print(f"Build Check, Static Analysis and Blocking tier passed for {sha}", flush=True)
             return
         if time.monotonic() >= until:
             raise RuntimeError(f"Timed out waiting for {', '.join(pending)} on {sha}")

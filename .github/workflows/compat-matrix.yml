@@ -20,12 +20,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "CMakeLists.txt"
-      - "tests/compat/**"
-      - ".github/workflows/compat-matrix.yml"
-      - ".github/actions/compat-build/**"
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]

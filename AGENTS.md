@@ -78,7 +78,7 @@ Dual-stack registration: `tests/test_dualstack_registration.cpp`.
 | `build-check.yml` | AMD64 + ARM64 build, `ctest`, `Verify receiver-only install` | bounded ccache, revision-keyed |
 | `static-analysis.yml` | `clang-tidy` (runs both contract scripts first), `test` | `-DSRTLA_BUILD_TESTS=OFF` for tidy |
 | `compat-matrix.yml` | `harness-selftest`, `hosted-jitter`, `generate-matrix`, `compat-blocking` + gate, `compat-informational` + gate, `pcap-replay`, `upstream-drift` | matrix generated from `matrix.yaml` |
-| `build-and-push.yml` | main push or manual dispatch | requires green Build Check and Static Analysis jobs on a `main` push of the exact SHA |
+| `build-and-push.yml` | main push or manual dispatch | requires green Build Check, Static Analysis and Blocking tier on a `main` push of the exact SHA |
 
 The canonical and default branch is `main`; the former canonical history is retained
 on `legacy`. The gate workflows filter pushes and PRs to `main`.
@@ -93,8 +93,10 @@ Do not weaken a job to get green, and do not add a workflow that publishes anyth
   `ab_campaigns`, `invariants`. Every entry is addressed by exactly one of `pin:`
   (40-hex, third-party, immutable) or `ref:` (a CERALIVE canonical branch or published
   release tag). `validate-matrix.py` enforces the rule and the declared pair
-  counts; `gen-ci-matrix.sh` feeds CI and marks each build `immutable: true|false`.
-- The CERALIVE sender pair is built **from source** at its `ref`. This repo consumes no
+  counts; `gen-ci-matrix.sh` marks each build `immutable: true|false`.
+- A skipped blocking pair fails the gate. Informational image skips stay nonblocking.
+- Resolve the CERALIVE sender branch once per matrix and use that commit for
+  both the image cache and the **source build**. This repo consumes no
   sender release artifact and no `.deb`; if a sender ref resolution fails in CI the fix
   is the ref in `matrix.yaml`, never a skipped job.
 - The sender registry and Dockerfile default use `CERALIVE/srtla-send-rs` `main`;

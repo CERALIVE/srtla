@@ -263,8 +263,9 @@ cmake --build build
 cmake --install build --prefix /usr/local   # installs bin/srtla_rec only
 ```
 
-`build-and-push.yml` publishes `ghcr.io/ceralive/srtla:<sha>` only after all Build
-Check and Static Analysis jobs pass on a `main` push of that exact commit. Manual
+`build-and-push.yml` publishes `ghcr.io/ceralive/srtla:<sha>` only after Build
+Check, Static Analysis and the compatibility matrix's Blocking tier pass on a
+`main` push of that exact commit. The publisher waits up to one hour. Manual
 publishes require the same evidence, and only `main` updates `:latest`. Pull
 requests do not publish. Server images can pull the prebuilt receiver image or
 compile from a pinned ref.
@@ -297,7 +298,9 @@ ecosystem's senders (BELABOX, irlserver's Rust sender, CERALIVE's Rust sender, a
 conformance mock) and the CERALIVE sender against the ecosystem's receivers (BELABOX,
 OpenIRL, go-srtla, go-irl). `tests/compat/matrix.yaml` is the single registry of pins and
 pairs; every third-party implementation is addressed by an immutable `pin:`.
-The CERALIVE sender uses `ref: main`; the libsrt registry and build-helper default
+Skipping a blocking pair fails the check, including when an image is missing.
+CI resolves the CERALIVE sender's `ref: main` once and uses the same commit
+for the image cache and source build. The libsrt registry and build-helper default
 use the published `srt-v1.5.7+ceralive.2` tag. Completed A/B documents and evidence
 retain their original branch names and resolved SHAs as historical provenance;
 the hosted-jitter lane also keeps its exact legacy SHA pins.
@@ -336,7 +339,7 @@ the distinct rule version and hash. See [`docs/BENCHMARK-HARNESSES.md`](docs/BEN
 | `build-check.yml` | push / PR to `main` | AMD64 + ARM64 build, `ctest`, receiver-only install |
 | `static-analysis.yml` | push / PR to `main` | `clang-tidy`, the workflow-contract scripts, a test lane |
 | `compat-matrix.yml` | push / PR to `main` / weekly | harness self-test, blocking + informational pairs, pcap replay, upstream drift |
-| `build-and-push.yml` | push to `main` / manual | wait for both same-commit checks before publishing the GHCR image |
+| `build-and-push.yml` | push to `main` / manual | wait for all three same-commit checks before publishing the GHCR image |
 
 `tests/workflow-contracts.sh` pins the shape of the workflows (ccache bounds, permission
 scopes, job graph); `tests/workflow-contracts-negative.sh` proves those assertions bite.
