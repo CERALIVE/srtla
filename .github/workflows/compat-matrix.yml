@@ -417,12 +417,33 @@ jobs:
       blocking: ${{ steps.gen.outputs.blocking }}
       informational: ${{ steps.gen.outputs.informational }}
       has_informational: ${{ steps.gen.outputs.has_informational }}
+      sender_sha: ${{ steps.sender.outputs.sha }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
       - name: Install PyYAML
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq python3-yaml
+
+      - name: Check sender cache and build identity offline
+        run: bash tests/compat/test-sender-cache.sh
+
+      - name: Resolve the sender branch once for every pair
+        id: sender
+        if: github.event_name != 'schedule'
+        shell: bash
+        run: |
+          sender="$(tests/compat/gen-ci-matrix.sh --images | jq -ce '
+            [.[] | select(.name == "ceralive-srtla-send-rs")] | select(length == 1) | .[0]')"
+          repo="$(jq -er '.repo' <<< "$sender")"
+          branch="$(jq -er '.pin' <<< "$sender")"
+          [[ "$repo" == https://github.com/CERALIVE/srtla-send-rs ]]
+          ref="refs/heads/$branch"
+          resolved="$(GIT_MASTER=1 git ls-remote --exit-code "$repo" "$ref")"
+          sha="${resolved%%$'\t'*}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$resolved" == "$sha"$'\t'"$ref" ]]
+          echo "CERALIVE/srtla-send-rs: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Generate matrix
         id: gen
@@ -491,12 +512,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/compat-images
-          key: compat-images-${{ runner.os }}-amd64-blocking-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
+          key: compat-images-${{ runner.os }}-amd64-blocking-${{ needs.generate-matrix.outputs.sender_sha }}-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
 
       - name: Build helpers and external images
         uses: ./.github/actions/compat-build
         with:
           tier: blocking
+          sender_sha: ${{ needs.generate-matrix.outputs.sender_sha }}
 
       - name: Run compatibility pair
         run: >-
@@ -568,12 +590,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/compat-images
-          key: compat-images-${{ runner.os }}-amd64-informational-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
+          key: compat-images-${{ runner.os }}-amd64-informational-${{ needs.generate-matrix.outputs.sender_sha }}-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
 
       - name: Build helpers and external images
         uses: ./.github/actions/compat-build
         with:
           tier: informational
+          sender_sha: ${{ needs.generate-matrix.outputs.sender_sha }}
 
       - name: Run compatibility pair
         run: >-

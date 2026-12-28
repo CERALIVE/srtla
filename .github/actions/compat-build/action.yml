@@ -8,6 +8,9 @@ description: >-
   (restored from cache by the caller) are loaded instead of rebuilt.
 
 inputs:
+  sender_sha:
+    description: "CERALIVE sender commit used in the caller's image cache key (except drift)."
+    required: false
   tier:
     description: "blocking | informational | all"
     required: false
@@ -48,6 +51,7 @@ runs:
       env:
         TIER: ${{ inputs.tier }}
         DRIFT: ${{ inputs.drift }}
+        SENDER_SHA: ${{ inputs.sender_sha }}
       run: |
         mkdir -p /tmp/compat-images
         images_json="$(tests/compat/gen-ci-matrix.sh --images --tier "$TIER")"
@@ -67,6 +71,13 @@ runs:
           pin="$(printf '%s' "$entry" | jq -r '.pin')"
           repo="$(printf '%s' "$entry" | jq -r '.repo')"
           tar="/tmp/compat-images/$(printf '%s' "$image" | tr '/:' '__').tar"
+
+          if [[ "$DRIFT" != true && "$name" == ceralive-srtla-send-rs ]]; then
+            [[ "$SENDER_SHA" =~ ^[0-9a-f]{40}$ && "$build_arg" == REF ]]
+            pin="$SENDER_SHA"
+            tar="${tar%.tar}-$pin.tar"
+          fi
+          echo "$name registry/build revision: $pin"
 
           if [ "$DRIFT" != "true" ] && [ -f "$tar" ]; then
             echo "::group::load cached $image"
