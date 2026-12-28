@@ -21,12 +21,16 @@ For protocol internals and the handshake flow, see [`HOW_IT_WORKS.md`](HOW_IT_WO
 | irlserver/srtla_send | Rust | sender | `pin` `ef95926` | 1 (extended-KA sender) |
 | CERALIVE/srtla-send-rs | Rust | sender | `ref: main` (canonical branch) | 1 (shipping sender) |
 | eerimoq/moblin | Swift | sender (iOS) | `pin` `0ae5294`, exercised via `moblin-mock` | 1 (real-world client) |
-| OpenIRL/srtla-receiver | Shell/C | receiver | `pin` `d8fd677` (srtla_rec component only) | 1 (Docker wrapper) |
+| OpenIRL/srtla | C/C++ | receiver | `pin` `e9ba6a3` (srtla_rec component only) | 1 (Docker wrapper) |
 | e04/go-srtla | Go | receiver | `pin` `8a3b55b` | 2 (Go receiver, minimal) |
 | e04/go-irl | Go | receiver + UI | `pin` `fa9c118` (server mode only) | 2 (Go receiver) |
 | datagutt/moblink-rust | Rust | relay | excluded: WebSocket Moblink protocol, not SRTLA | n/a |
 
 Tier 1 = must pass in CI (the `blocking` pairs). Tier 2 = should pass (`informational`).
+
+The OpenIRL test builds `srtla_rec` from `OpenIRL/srtla`. The separate
+`OpenIRL/srtla-receiver` management stack at `d8fd677812b5706008dd329ba6239429ec5bc51c`
+documents how OpenIRL packages the forwarder. Its revision is not a build input.
 
 Every third-party implementation is addressed by an immutable 40-hex `pin:`; CERALIVE's
 sender uses `ref: main` to follow source development, and the libsrt build default uses

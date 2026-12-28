@@ -96,15 +96,15 @@ receivers:
       out of scope — see the belabox-srtla-send note and docs/COMPATIBILITY.md.
 
   - name: openirl-receiver
-    repo: https://github.com/OpenIRL/srtla-receiver
-    pin: d8fd677812b5706008dd329ba6239429ec5bc51c
+    repo: https://github.com/OpenIRL/srtla
+    pin: e9ba6a36ffaf179e92e06c7e3967637959fff363
     role: receiver
     build: docker/openirl-receiver/Dockerfile
     tier: blocking
     notes: >-
-      OpenIRL receiver. The compat image builds only the srtla_rec component
-      (the SRTLA->SRT forwarder) from https://github.com/OpenIRL/srtla pinned at
-      e9ba6a36ffaf179e92e06c7e3967637959fff363 (OPENIRL_SRTLA_REF build ARG).
+      The compat image builds only the srtla_rec forwarder at the pin above
+      (OPENIRL_SRTLA_REF). OpenIRL/srtla-receiver at
+      d8fd677812b5706008dd329ba6239429ec5bc51c is management stack provenance only.
       The full OpenIRL management stack (srt-live-server + streamid/apikey auth)
       is intentionally omitted: it cannot forward to a plain SRT sink and so
       does not fit the SRTLA_PORT/SRT_TARGET_HOST/SRT_TARGET_PORT env contract

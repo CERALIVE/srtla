@@ -56,6 +56,13 @@ for tier in blocking informational all; do
   '
 done
 
+# The compatibility image checks out the forwarder, not the management stack.
+openirl_sha=e9ba6a36ffaf179e92e06c7e3967637959fff363
+tests/compat/gen-ci-matrix.sh --images --tier blocking | jq -e --arg sha "$openirl_sha" '
+  [.[] | select(.name == "openirl-receiver") | {repo, pin, build_arg}] ==
+  [{repo: "https://github.com/OpenIRL/srtla", pin: $sha, build_arg: "OPENIRL_SRTLA_REF"}]
+'
+
 export remote SENDER_SHA FIXTURE_CACHE="$tmp/cache"
 mkdir "$FIXTURE_CACHE"
 touch "$FIXTURE_CACHE/compat_ceralive-send-rs.tar"
@@ -66,6 +73,7 @@ for remote in aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb
   SENDER_SHA=$remote
   bash -eo pipefail "$tmp/build" > "$tmp/log"
   grep -F -- "--build-arg REF=$remote -t compat/ceralive-send-rs " "$tmp/log"
+  grep -F -- "--build-arg OPENIRL_SRTLA_REF=$openirl_sha -t compat/openirl-receiver " "$tmp/log"
   grep -F -- '=6f3925eb85b0ce75d3b28e65b12e88baed222f71 -t compat/belabox-sender ' "$tmp/log"
   tar="$FIXTURE_CACHE/compat_ceralive-send-rs-$remote.tar"
   touch "$tar"
