@@ -238,6 +238,11 @@ This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
 including the server-refusal behavior described in the metrics section, and
 [`AGENTS.md`](AGENTS.md) for the maintainer contract.
 
+If the first registration reply gets lost, the sender can retry from the same
+address and port with the same Sender ID. Until the first link joins, the receiver
+returns the same group ID for up to 10 seconds from the original request.
+Retries do not restart the timer.
+
 The receiver compares complete loss reports, so two reports with the same first
 128 payload bytes can still request different repairs. It forwards SRT packets
 without padding and pads only short SRTLA keepalive and registration replies.

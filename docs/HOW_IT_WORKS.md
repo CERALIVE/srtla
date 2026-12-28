@@ -160,10 +160,16 @@ Sender                                  Receiver
    │                                       │
 ```
 
-A group that completes REG1 but never forwards real SRT data is reaped after
-`PENDING_GROUP_TIMEOUT` (5 s). That targets the "ghost" groups an unauthenticated REG1
-flood leaves behind; a real broadcaster finishes REG2 and starts the SRT handshake in a
-fraction of a second.
+If the first REG2 reply gets lost, the sender can repeat REG1 from the same
+IP address and port with the same Sender ID (the first 128 bytes of the ID).
+While no link has joined, the receiver returns the exact same REG2 through
+second 10 without taking another group slot or restarting the timer. A different
+Sender ID on that endpoint gets REG_ERR. Once a link has joined, use REG2 with
+the full group ID to rejoin, not REG1.
+
+After 10 seconds, even before the next cleanup, a new REG1 starts a fresh
+registration and a late REG2 for the expired group gets REG_NGP. This deadline
+does not shorten the lifetime of a streaming group.
 
 ### Packet Types
 
@@ -343,7 +349,7 @@ All values live in `src/receiver_config.h`.
 | `CLEANUP_PERIOD` | 3 s | Housekeeping interval |
 | `CONN_TIMEOUT` | 15 s | Per-connection inactivity timeout |
 | `GROUP_TIMEOUT` | 30 s | Idle group reap timeout |
-| `PENDING_GROUP_TIMEOUT` | 5 s | Reap a group that registered but never sent SRT data |
+| `PENDING_GROUP_TIMEOUT` | 10 s | Reap an empty group that never sent SRT data once its age exceeds this limit |
 | `RECV_ACK_INT` | 10 | Send an SRTLA ACK every N data packets |
 | `KEEPALIVE_PERIOD` | 1 s | Keepalive interval during connection recovery |
 | `RECOVERY_CHANCE_PERIOD` | 5 s | Window for a connection to recover before abandonment |

@@ -36,6 +36,9 @@ public:
 
     time_t created_at() const { return created_at_; }
 
+    // Losing all links, even before media arrives, does not reopen REG1.
+    bool awaiting_first_link() const { return !joined_ && !data_seen_ && conns_.empty(); }
+
     // True once the group has forwarded at least one real SRT packet. Used to
     // distinguish authenticated, streaming groups from unauthenticated "ghost"
     // groups created by a REG1 flood, which are reaped/evicted aggressively.
@@ -148,6 +151,7 @@ private:
     std::array<char, SRTLA_ID_LEN> id_ {};
     std::vector<ConnectionPtr> conns_;
     time_t created_at_ = 0;
+    bool joined_ = false;
     bool data_seen_ = false;
     bool established_ = false;
     std::vector<SrtSession> sessions_; // The last ones, oldest first.

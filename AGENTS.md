@@ -44,8 +44,9 @@ weekly `upstream-drift` job only *reports* new upstream commits; it changes noth
 Exceptions: preserve bonds on server refusal; D1 (2026-12-26) permits exact NAK
 matching (`src/connection/connection_group.h`, `src/utils/nak_dedup.{h,cpp}`),
 unaltered SRT and ACKs (`src/protocol/{srt,srtla}_handler.cpp`) and window units
-(`src/quality/quality_evaluator.cpp`) with packet and ACK parity. Other changes go
-upstream first or stay in `tests/compat/patches/` for measurement.
+(`src/quality/quality_evaluator.cpp`) with packet and ACK parity. D1: REG1 retries
+(`src/receiver_config.h`, `src/connection/connection_group.{h,cpp}`, same SRTLA
+handler). Others go upstream first or in `tests/compat/patches/` for measurement.
 The D21 keepalive-cadence patch is the model: `git apply --check` passes forward and
 fails in reverse. CI checks forward application only.
 

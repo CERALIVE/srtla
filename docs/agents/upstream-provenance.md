@@ -51,6 +51,19 @@ Relative to `8ca644f359be43eab9ad409a30f359bb5d223df6`:
 `tests/test_receiver_media.cpp` checks the receiver on two loopback links.
 The units correction requires identical forwarded packets and ACKs on replay.
 
+### Approved fork exception: registration retries (D1, 2026-12-26)
+
+Relative to `099d1725e6698de7b6cfde1bee721eac4bda1b60`:
+
+| Paths | Reason |
+|---|---|
+| `src/receiver_config.h` | Allow 10 seconds for the first link to join. |
+| `src/connection/connection_group.h`, `src/connection/connection_group.cpp` | Remember the first join even if every link drops before media arrives. |
+| `src/protocol/srtla_handler.cpp` | Replay the original REG2 before allocating a slot. Enforce the original deadline between cleanup runs. |
+
+`tests/test_registration_handshake.cpp` and `tests/test_ghost_group_eviction.cpp`
+cover lost replies, identity, capacity and expiry using logical time.
+
 ## Other upstream-owned files
 
 At the audited SHA, only three existing non-source paths differed from the last
