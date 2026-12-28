@@ -204,6 +204,40 @@ The matrix in `tests/compat/matrix.yaml` locks the following:
 
 ---
 
+### Timing the stream pairs
+
+`run-matrix.sh` checks the image IDs or local binary hashes, checks for
+occupied ports and creates **stopped** containers before launching `srt-sink`.
+Docker commands have a 30-second timeout with two seconds to exit. No receiver,
+sender or feeder starts before the sink. The deadline is **10,000 ms inclusive**
+from sink startup to the first payload returned by `srt_recv`. It includes
+listener setup, receiver and sender startup, registration and SRT delivery.
+The runner waits for the listening banner and checks each UDP socket with
+`ss` on the shared host network. It requires one socket per port. Local
+owners must match the spawned PID. For containers the runner matches the
+socket inode to the endpoint executable inside the container's PID namespace,
+not the init process or FFmpeg. It checks the same PID, process start ticks
+and inode again before teardown. The wrong-port control also requires port
+5102 to be free. These checks do not restart the clock.
+
+`result.json` records `CLOCK_MONOTONIC` milliseconds for preparation, sink
+startup, launch and readiness observations, first SRT accept, first receive,
+the monitoring window and cleanup. `receive_end_ms` is sampled immediately
+after the receive loop, before socket cleanup, and must cover `monitor_end_ms`.
+`owners` records PID, start ticks and socket inode in that order.
+`sender_ready_ms` means a bound local UDP
+port, not a completed registration. SRT accept is not an SRTLA timestamp.
+The `endpoints` values are Docker image IDs for containers and SHA-256
+hashes for local executables. See the build job for source pins and cache hits.
+Each results upload requires `result.json`. Separate diagnostics uploads
+retain `phases.jsonl` and any unpruned sink log.
+
+A confirmed missing image can skip only a nonblocking check without failing
+it. A silent inspection error is not evidence of a missing image. A
+failed stop, unverifiable exit or image identity, or failed removal cannot
+pass. Run `bash tests/compat/test-pair-timing.sh` for isolated clock and
+cleanup regressions without Docker or network traffic.
+
 ## 5. Receiver-side libsrt behaviour (the srt-patch question)
 
 `srtla_rec` itself links no libsrt: it is a pure UDP relay. The SRT behaviour that

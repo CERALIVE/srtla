@@ -14,7 +14,7 @@
 #                               (compat/<name>), run on the host network.
 #
 # Pass criteria (per pair, scenario=stream):
-#   1. handshake completes <= 5 s   (receiver-log marker + first byte at the sink)
+#   1. first byte <= 10000 ms from sink start (+ local registration marker)
 #   2. bytes_received >= 1000        (srt-sink)
 #   3. disconnects == 0              (srt-sink, measurement window only)
 #   4. clean teardown                (SIGTERM honoured, no SIGKILL/137, sink exit 0)
@@ -66,7 +66,7 @@ HANDSHAKE_MAX_MS=10000
 
 log()  { printf '%s\n' "$*" >&2; }
 die()  { printf 'run-matrix: %s\n' "$*" >&2; exit 2; }
-now_ms() { date +%s%3N; }
+now_ms() { python3 -c 'import time; print(time.monotonic_ns() // 1000000)'; }
 
 # --------------------------------------------------------------------------- #
 # Defaults / CLI                                                               #
@@ -196,31 +196,167 @@ split_pair() {
 # --------------------------------------------------------------------------- #
 # Per-run process / container tracking + cleanup.                              #
 # --------------------------------------------------------------------------- #
-RUN_PIDS=()
-RUN_CONTAINERS=()
-track_pid()       { RUN_PIDS+=("$1"); }
-track_container() { RUN_CONTAINERS+=("$1"); }
+declare -A RUN_PIDS=() RUN_CONTAINERS=()
+launching=0
+pending_signal=0
 
-kill_pid() { # pid  -> SIGTERM, return its exit code (143 on SIGTERM)
-  local pid="$1"
-  kill -TERM "$pid" 2>/dev/null
-  wait "$pid" 2>/dev/null
-  return $?
+# A trap can run between '&' and saving $!. Defer exit until we own the PID.
+launch() {
+  local -n child=$1
+  shift
+  launching=1
+  "$@" &
+  child=$!
+  RUN_PIDS[$child]=1
+  launching=0
+  if (( pending_signal )); then exit "$pending_signal"; fi
 }
 
-stop_container() { # name -> SIGTERM via docker stop, echo exit code
-  local name="$1" code
-  docker stop -t 5 "$name" >/dev/null 2>&1
-  code="$(docker inspect -f '{{.State.ExitCode}}' "$name" 2>/dev/null || echo 1)"
-  printf '%s' "$code"
+interrupted() {
+  if (( launching )); then pending_signal=$1; else exit "$1"; fi
+}
+
+# One monotonic domain with srt-sink. Wall time is for the report date only.
+phase() {
+  local ms
+  ms="$(now_ms)" && [[ "$ms" =~ ^[0-9]+$ ]] || return 1
+  printf '{"%s_ms":%s}\n' "$1" "$ms" >> "$phase_log" || return 1
+  log "    $1 monotonic_ms=$ms"
+}
+
+engine() { timeout -k 2 30 docker "$@"; }
+
+# Create a stopped container only. No entrypoint or endpoint runs here.
+prepare_container() {
+  local -n container=$1
+  local role=$2 identity=$3 uuid id created
+  shift 3
+  read -r uuid < /proc/sys/kernel/random/uuid || return 1
+  container="compat-$role-$uuid"
+  # Track the unique name even when create is interrupted before returning an ID.
+  RUN_CONTAINERS[$container]=pending
+  id="$(engine create --init --name "$container" --pull=never --network host "$@" "$identity")" || return 1
+  [[ $id =~ ^[0-9a-f]{64}$ ]] || return 1
+  created="$(engine ps -aq --no-trunc --filter "name=^/${container}$")" || return 1
+  [[ $created == "$id" ]] || return 1
+  RUN_CONTAINERS[$container]=$id
+  container=$id
+}
+
+# Return 1 only for an empty port. Ambiguous/foreign ownership is a hard error.
+socket_owner() {
+  local port=$1 pid=$2 container=$3 token=$4 sockets inode owner start binary
+  sockets="$(timeout -k 1 2 ss -HuanepO "sport = :$port")" || return 2
+  [[ -n "$sockets" ]] || return 1
+  [[ "$sockets" != *$'\n'* && $sockets =~ :${port}[[:space:]] &&
+     $sockets =~ [[:space:]]ino:([1-9][0-9]*)[[:space:]] ]] || return 2
+  inode=${BASH_REMATCH[1]}
+  if [[ -n $pid ]]; then
+    kill -0 "$pid" 2>/dev/null || return 2
+    [[ $sockets == *"pid=$pid,"* && ${sockets#*pid=} != *pid=* ]] || return 2
+    start="$(awk '$3 != "Z" {print $22}' "/proc/$pid/stat")" || return 2
+    owner="$pid:$start:$inode"
+  else
+    case "$token" in
+      go-irl|go-srtla|moblin-mock) binary=$token ;;
+      *) if [[ $port == "$SRTLA_PORT" ]]; then binary=srtla_rec; else binary=srtla_send; fi ;;
+    esac
+    owner="$(engine exec -i -w /proc "$container" sh -s -- "$inode" "$binary" \
+      < "$SCRIPT_DIR/lib/udp-owner.sh")" || return 2
+  fi
+  [[ $owner =~ ^[1-9][0-9]*:[0-9]+:$inode$ ]] || return 2
+  if [[ -n ${owners[$port]:-} ]]; then
+    [[ ${owners[$port]} == "$owner" ]] || return 2
+  else
+    owners[$port]=$owner
+    log "    UDP $port $token pid:start_ticks:inode=$owner"
+  fi
+}
+
+wait_ready() {
+  local port=$1 pid=$2 deadline now
+  now="$(now_ms)" || return 1
+  deadline=$((now + HANDSHAKE_MAX_MS))
+  while (( now < deadline )); do
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+    if [[ $port != "$SINK_PORT" ]] || grep -qF "srt-sink: listening on 127.0.0.1:$port " "$sink_log"; then
+      if socket_owner "$@"; then return 0; elif [[ $? == 2 ]]; then return 1; fi
+    fi
+    sleep 0.05
+    now="$(now_ms)" || return 1
+  done
+  return 1
+}
+
+kill_pid() { # pid  -> SIGTERM, return its exit code (143 on SIGTERM)
+  local pid="$1" code
+  kill -TERM "$pid" 2>/dev/null
+  if ! timeout -k 1 6 tail --pid="$pid" -s 0.05 -f /dev/null; then
+    kill -KILL "$pid" 2>/dev/null
+    cleanup_ok=false
+  fi
+  wait "$pid" 2>/dev/null; code=$?
+  unset 'RUN_PIDS[$pid]'
+  return "$code"
+}
+
+stop_container() {
+  local name=$1 identity=$2 logfile=$3 state
+  local code=-1
+  engine stop -t 5 "$name" >/dev/null || cleanup_ok=false
+  if state="$(engine inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.Image}}' "$name")" &&
+     [[ $state =~ ^exited\ (0|[1-9][0-9]{0,2})\ (sha256:[0-9a-f]{64})$ ]] &&
+     [[ ${BASH_REMATCH[2]} == "$identity" && ${BASH_REMATCH[1]} -le 255 ]]; then
+    code=${BASH_REMATCH[1]}
+  else
+    log "    invalid final inspection: $name"
+    cleanup_ok=false
+  fi
+  printf -v "$4" '%s' "$code"
+  engine logs "$name" >"$logfile" 2>&1 || cleanup_ok=false
 }
 
 cleanup_all() {
-  local p c
-  for p in "${RUN_PIDS[@]:-}"; do [[ -n "$p" ]] && kill -TERM "$p" 2>/dev/null; done
-  for c in "${RUN_CONTAINERS[@]:-}"; do [[ -n "$c" ]] && docker rm -f "$c" >/dev/null 2>&1; done
+  local p c remaining id
+  for p in "${!RUN_PIDS[@]}"; do kill_pid "$p"; done
+  for c in "${!RUN_CONTAINERS[@]}"; do
+    id=${RUN_CONTAINERS[$c]}
+    if [[ $id == pending ]]; then
+      if ! id="$(engine ps -aq --no-trunc --filter "name=^/${c}$")"; then
+        cleanup_ok=false
+        continue
+      fi
+      if [[ -z $id ]]; then unset 'RUN_CONTAINERS[$c]'; continue; fi
+      [[ $id =~ ^[0-9a-f]{64}$ ]] || { cleanup_ok=false; continue; }
+    fi
+    # A signal can land after removal but before the shell clears the ledger.
+    RUN_CONTAINERS[$c]=pending
+    if engine rm -f "$id" >/dev/null &&
+       remaining="$(engine ps -aq --filter "name=^/${c}$")" && [[ -z "$remaining" ]]; then
+      unset 'RUN_CONTAINERS[$c]'
+    else
+      log "    failed to remove $c"
+      cleanup_ok=false
+    fi
+  done
 }
-trap cleanup_all EXIT INT TERM
+trap 'trap "" HUP INT TERM; cleanup_all' EXIT
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
+trap 'interrupted 129' HUP
+
+startup_failed() {
+  log "    FAIL $pair: $1"
+  cleanup_all
+  phase cleanup_end || die "phase log"
+  jq -n --arg pair "$pair" --arg reason "$1" --argjson cleanup "$cleanup_ok" \
+    --arg sender "$sender" --arg receiver "$receiver" --arg tier "$tier" --arg scenario "$SCENARIO" \
+    --arg tx "$tx_id" --arg rx "$rx_id" --slurpfile phases "$phase_log" \
+    '{pair:$pair,sender:$sender,receiver:$receiver,tier:$tier,scenario:$scenario,
+      pass:false,reason:$reason,cleanup_ok:$cleanup,
+      endpoints:{sender:$tx,receiver:$rx},phases:($phases|add)}' > "$outdir/result.json"
+  [[ "$cleanup_ok" == true ]] || die "cleanup failed for $pair"
+}
 
 # Only SIGKILL (137 = ignored SIGTERM past docker stop's grace) fails teardown.
 # Other non-zero codes are expected here: ffmpeg yields 1/255 because sink-first
@@ -238,9 +374,12 @@ run_pair() {
   local sender="$1" receiver="$2" tier="$3"
   local pair="${sender}x${receiver}"
   local outdir="${RESULTS_DIR}/${pair}"
-  rm -rf "$outdir"; mkdir -p "$outdir"
-
-  RUN_PIDS=(); RUN_CONTAINERS=()
+  rm -rf "$outdir" || die "cannot reset $outdir"
+  mkdir -p "$outdir" || die "cannot create $outdir"
+  local phase_log="$outdir/phases.jsonl" cleanup_ok=true
+  local -A owners=()
+  local tx_id="" rx_id="" rx_cname="" tx_cname=""
+  phase prepare || die "cannot start phase log"
 
   # Distinct ports per role; UDP/SRT so re-use across sequential pairs is safe.
   local SINK_PORT=4101 SRTLA_PORT=5101 LOCAL_SRT_PORT=6101
@@ -248,17 +387,57 @@ run_pair() {
   [[ "$SCENARIO" == "port-mismatch" ]] && target_srtla_port=$((SRTLA_PORT + 1))
 
   # Verify required Docker images exist up-front (skip with a clear message).
-  local tok
+  local tok identity path status
   for tok in "$sender" "$receiver"; do
     if [[ "${KIND[$tok]}" == "docker" ]]; then
-      if ! docker image inspect "${IMAGE[$tok]}" >/dev/null 2>&1; then
+      identity="$(engine image inspect --format '{{.Id}}' "${IMAGE[$tok]}" 2>"$outdir/image.err")"
+      status=$?
+      if [[ $status != 0 ]]; then
+        local diagnostic
+        diagnostic=$(<"$outdir/image.err")
+        if [[ $status != 1 || -n $identity ||
+              ( $diagnostic != "Error response from daemon: No such image: ${IMAGE[$tok]}" &&
+                $diagnostic != "Error: No such image: ${IMAGE[$tok]}" &&
+                $diagnostic != "Error: No such object: ${IMAGE[$tok]}" ) ]]; then
+          startup_failed "image inspection failed: $tok"
+          return 1
+        fi
         log "SKIP ${pair}: docker image '${IMAGE[$tok]}' not built"
         printf '{"pair":"%s","skipped":true,"reason":"image %s not built"}\n' \
-          "$pair" "${IMAGE[$tok]}" > "${outdir}/result.json"
+          "$pair" "${IMAGE[$tok]}" > "${outdir}/result.json" || return 1
         return 3
       fi
+    else
+      path=$SRTLA_SEND
+      [[ -n "$tx_id" ]] && path=$SRTLA_REC
+      identity="$(timeout -k 2 30 sha256sum "$path")" || { startup_failed "binary hash"; return 1; }
+      identity="sha256:${identity%% *}"
+    fi
+    [[ $identity =~ ^sha256:[0-9a-f]{64}$ ]] || { startup_failed "invalid endpoint identity"; return 1; }
+    if [[ -z "$tx_id" ]]; then tx_id=$identity; else rx_id=$identity; fi
+  done
+  log "    $pair sender=$tx_id receiver=$rx_id"
+  local port sockets
+  local ports=("$SINK_PORT" "$SRTLA_PORT" "$LOCAL_SRT_PORT")
+  [[ $SCENARIO == port-mismatch ]] && ports+=("$target_srtla_port")
+  for port in "${ports[@]}"; do
+    if ! sockets="$(timeout -k 1 2 ss -HuanepO "sport = :$port")" || [[ -n $sockets ]]; then
+      startup_failed "UDP port $port busy or unreadable"
+      return 1
     fi
   done
+  if [[ "${KIND[$receiver]}" == docker ]]; then
+    prepare_container rx_cname rx "$rx_id" \
+      -e SRTLA_PORT="$SRTLA_PORT" -e SRT_TARGET_HOST=127.0.0.1 \
+      -e SRT_TARGET_PORT="$SINK_PORT" || { startup_failed "receiver create"; return 1; }
+  fi
+  if [[ "${KIND[$sender]}" == docker ]]; then
+    prepare_container tx_cname tx "$tx_id" \
+      -e RECEIVER_HOST=127.0.0.1 -e RECEIVER_PORT="$target_srtla_port" \
+      -e LOCAL_SRT_PORT="$LOCAL_SRT_PORT" -e IPS=127.0.0.1 || { startup_failed "sender create"; return 1; }
+  else
+    printf '127.0.0.1\n' > "${outdir}/ips.txt" || { startup_failed "sender input"; return 1; }
+  fi
 
   local sink_log="${outdir}/sink.log"  sink_json="${outdir}/sink.json"
   local rx_log="${outdir}/receiver.log" tx_log="${outdir}/sender.log"
@@ -268,111 +447,123 @@ run_pair() {
   log "==> ${pair}  (tier=${tier} scenario=${SCENARIO} duration=${DURATION}s)"
 
   # 1) srt-sink — start first; self-times-out well after the window as a guard.
-  "$SRT_SINK" --port "$SINK_PORT" --host 127.0.0.1 --result "$sink_json" \
-              --duration $((DURATION + 20)) >"$sink_log" 2>&1 &
-  local sink_pid=$!; track_pid "$sink_pid"
-  sleep 0.5
+  phase sink_launch || die "phase log"
+  local sink_pid
+  launch sink_pid "$SRT_SINK" --port "$SINK_PORT" --host 127.0.0.1 --result "$sink_json" \
+              --duration $((DURATION + 20)) >"$sink_log" 2>&1
+  wait_ready "$SINK_PORT" "$sink_pid" "" sink || { startup_failed "sink not listening"; return 1; }
+  phase sink_ready || die "phase log"
 
   # 2) receiver
-  local rx_pid="" rx_cname=""
+  local rx_pid=""
+  phase receiver_start || die "phase log"
   if [[ "${KIND[$receiver]}" == "local" ]]; then
-    "$SRTLA_REC" --srtla_port "$SRTLA_PORT" --srt_hostname 127.0.0.1 \
-                 --srt_port "$SINK_PORT" --log_level trace >"$rx_log" 2>&1 &
-    rx_pid=$!; track_pid "$rx_pid"
-    local rdy=0 t
-    for (( t=0; t<50; t++ )); do
-      grep -q "srtla_rec is now running" "$rx_log" 2>/dev/null && { rdy=1; break; }
-      sleep 0.1
-    done
-    [[ "$rdy" == 1 ]] || log "    warn: receiver readiness marker not seen"
+    launch rx_pid "$SRTLA_REC" --srtla_port "$SRTLA_PORT" --srt_hostname 127.0.0.1 \
+                 --srt_port "$SINK_PORT" --log_level trace >"$rx_log" 2>&1
   else
-    rx_cname="compat-${pair}-rx-$$"; docker rm -f "$rx_cname" >/dev/null 2>&1
-    # --init (tini as PID 1): the kernel applies no default signal action to
-    # PID 1, so an external srtla_rec with no SIGTERM handler would ignore
-    # `docker stop` and be SIGKILLed (137). tini forwards SIGTERM so the child
-    # exits cleanly (143) — without it teardown fails for reasons unrelated to interop.
-    docker run -d --init --name "$rx_cname" --network host \
-      -e SRTLA_PORT="$SRTLA_PORT" -e SRT_TARGET_HOST=127.0.0.1 \
-      -e SRT_TARGET_PORT="$SINK_PORT" "${IMAGE[$receiver]}" >/dev/null 2>&1
-    track_container "$rx_cname"
-    sleep 2
+    engine start "$rx_cname" >/dev/null || { startup_failed "receiver start"; return 1; }
   fi
+  phase receiver_launched || die "phase log"
+  wait_ready "$SRTLA_PORT" "$rx_pid" "$rx_cname" "$receiver" || { startup_failed "receiver not bound"; return 1; }
+  phase receiver_ready || die "phase log"
 
   # 3) sender — record the moment we start it for handshake timing.
-  local t_send_ms; t_send_ms="$(now_ms)"
-  local tx_pid="" ff_pid="" tx_cname=""
+  phase sender_start || die "phase log"
+  local t_send_ms; t_send_ms="$(now_ms)" || die "clock"
+  local tx_pid="" ff_pid=""
   if [[ "${KIND[$sender]}" == "local" ]]; then
-    printf '127.0.0.1\n' > "${outdir}/ips.txt"
-    "$SRTLA_SEND" "$LOCAL_SRT_PORT" 127.0.0.1 "$target_srtla_port" \
-                  "${outdir}/ips.txt" >"$tx_log" 2>&1 &
-    tx_pid=$!; track_pid "$tx_pid"
-    sleep 0.6
-    ffmpeg -hide_banner -loglevel warning -re \
+    launch tx_pid "$SRTLA_SEND" "$LOCAL_SRT_PORT" 127.0.0.1 "$target_srtla_port" \
+                  "${outdir}/ips.txt" >"$tx_log" 2>&1
+  else
+    engine start "$tx_cname" >/dev/null || { startup_failed "sender start"; return 1; }
+  fi
+  phase sender_launched || die "phase log"
+  wait_ready "$LOCAL_SRT_PORT" "$tx_pid" "$tx_cname" "$sender" || { startup_failed "sender not bound"; return 1; }
+  phase sender_ready || die "phase log"
+  if [[ "${KIND[$sender]}" == "local" ]]; then
+    launch ff_pid ffmpeg -hide_banner -loglevel warning -re \
       -f lavfi -i testsrc2=size=320x240:rate=25 \
       -c:v mpeg2video -b:v 1M -f mpegts \
       "srt://127.0.0.1:${LOCAL_SRT_PORT}?mode=caller&transtype=live" \
-      >"$ff_log" 2>&1 &
-    ff_pid=$!; track_pid "$ff_pid"
-  else
-    tx_cname="compat-${pair}-tx-$$"; docker rm -f "$tx_cname" >/dev/null 2>&1
-    docker run -d --init --name "$tx_cname" --network host \
-      -e RECEIVER_HOST=127.0.0.1 -e RECEIVER_PORT="$target_srtla_port" \
-      -e LOCAL_SRT_PORT="$LOCAL_SRT_PORT" -e IPS=127.0.0.1 \
-      "${IMAGE[$sender]}" >/dev/null 2>&1
-    track_container "$tx_cname"
+      >"$ff_log" 2>&1
   fi
 
   # 3b) ours x ours: drive the receiver's *extended* keepalive path with a real
   # extended keepalive (our srtla_send only emits the bare 2-byte variant). Runs
   # in the background so it does not delay handshake-marker timing.
   local ext_ka_attempted=0
-  if [[ "$SCENARIO" == "stream" && "$sender" == "ours" && "$receiver" == "ours" \
-        && -x "$EXT_KA_PROBE" ]]; then
-    ext_ka_attempted=1
-    ( sleep 2; "$EXT_KA_PROBE" --host 127.0.0.1 --port "$SRTLA_PORT" --count 5 ) \
-      >"$probe_log" 2>&1 &
-    track_pid "$!"
-  fi
 
   # 4) Monitor the window; record the first handshake-marker sighting.
-  local handshake_ms=-1 end_ms; end_ms=$(( $(now_ms) + DURATION * 1000 ))
-  while [[ "$(now_ms)" -lt "$end_ms" ]]; do
+  local handshake_ms=-1 end_ms now probe_at
+  phase monitor_start || die "phase log"
+  now="$(now_ms)" || die "clock"
+  end_ms=$((now + DURATION * 1000))
+  probe_at=$((now + 2000))
+  while (( now < end_ms )); do
+    if [[ $ext_ka_attempted == 0 && $now -ge $probe_at && "$SCENARIO" == stream &&
+          "$sender" == ours && "$receiver" == ours && -x "$EXT_KA_PROBE" ]]; then
+      ext_ka_attempted=1
+      local probe_pid
+      launch probe_pid "$EXT_KA_PROBE" --host 127.0.0.1 --port "$SRTLA_PORT" --count 5 >"$probe_log" 2>&1
+      log "    extended keepalive probe pid=$probe_pid"
+    fi
     if [[ "$handshake_ms" -lt 0 && -n "$rx_marker" ]] \
        && grep -q -- "$rx_marker" "$rx_log" 2>/dev/null; then
-      handshake_ms=$(( $(now_ms) - t_send_ms ))
+      handshake_ms=$((now - t_send_ms))
     fi
     sleep 0.5
+    now="$(now_ms)" || die "clock"
   done
+  phase monitor_end || die "phase log"
+  local monitor_ok=true pid
+  for pid in "$sink_pid" "$rx_pid" "$tx_pid" "$ff_pid"; do
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then monitor_ok=false; fi
+  done
+  socket_owner "$SINK_PORT" "$sink_pid" "" sink || monitor_ok=false
+  socket_owner "$SRTLA_PORT" "$rx_pid" "$rx_cname" "$receiver" || monitor_ok=false
+  socket_owner "$LOCAL_SRT_PORT" "$tx_pid" "$tx_cname" "$sender" || monitor_ok=false
 
   # 5) Teardown — SINK FIRST so an intentional sender stop is not miscounted
   #    as a mid-stream disconnect, then sender, then receiver.
   local sink_code; kill_pid "$sink_pid"; sink_code=$?
 
-  local sender_code receiver_code
+  local sender_code=-1 receiver_code=-1
   if [[ "${KIND[$sender]}" == "local" ]]; then
-    [[ -n "$ff_pid" ]] && { kill -TERM "$ff_pid" 2>/dev/null; wait "$ff_pid" 2>/dev/null; }
+    kill_pid "$ff_pid"
     kill_pid "$tx_pid"; sender_code=$?
   else
-    sender_code="$(stop_container "$tx_cname")"
-    docker logs "$tx_cname" >"$tx_log" 2>&1; docker rm -f "$tx_cname" >/dev/null 2>&1
+    stop_container "$tx_cname" "$tx_id" "$tx_log" sender_code
   fi
 
   if [[ "${KIND[$receiver]}" == "local" ]]; then
     kill_pid "$rx_pid"; receiver_code=$?
   else
-    receiver_code="$(stop_container "$rx_cname")"
-    docker logs "$rx_cname" >"$rx_log" 2>&1; docker rm -f "$rx_cname" >/dev/null 2>&1
+    stop_container "$rx_cname" "$rx_id" "$rx_log" receiver_code
   fi
+  cleanup_all
+  phase cleanup_end || die "phase log"
 
   # 6) Gather metrics from the sink result + receiver log.
-  local bytes first_byte disc sdur
-  bytes="$(jq -r '.bytes_received // 0'  "$sink_json" 2>/dev/null || echo 0)"
-  first_byte="$(jq -r '.first_byte_ms // -1' "$sink_json" 2>/dev/null || echo -1)"
-  disc="$(jq -r '.disconnects // -1'     "$sink_json" 2>/dev/null || echo -1)"
-  sdur="$(jq -r '.duration_ms // 0'      "$sink_json" 2>/dev/null || echo 0)"
-  [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
-  [[ "$first_byte" =~ ^-?[0-9]+$ ]] || first_byte=-1
-  [[ "$disc" =~ ^-?[0-9]+$ ]] || disc=-1
+  local bytes first_byte disc sdur metrics
+  if metrics="$(jq -ser '
+      select(length == 1) | .[0] |
+      [.bytes_received,.first_byte_ms,.disconnects,.duration_ms,.start_ms,.accept_ms,.receive_end_ms] |
+      select(all(.[]; type == "number" and floor == . and . >= -1 and . < 9007199254740992)) |
+      @tsv' "$sink_json")"; then
+    local start accept receive_end
+    read -r bytes first_byte disc sdur start accept receive_end <<< "$metrics"
+    jq -cn --argjson start "$start" --argjson accept "$accept" --argjson first "$first_byte" \
+      --argjson end_ms "$receive_end" \
+      '{sink_start_ms:$start,srt_accept_ms:$accept,receive_end_ms:$end_ms,
+        first_recv_ms:(if $first < 0 then null else $start+$first end)}' >> "$phase_log" || die "phase log"
+    jq -se --argjson duration "$sdur" --argjson window "$DURATION" 'add |
+      .monitor_end_ms - .monitor_start_ms >= $window * 1000 and
+      .monitor_end_ms <= .receive_end_ms and .receive_end_ms <= .sink_start_ms + $duration and
+      .sink_start_ms + $duration <= .cleanup_end_ms' "$phase_log" >/dev/null || monitor_ok=false
+  else
+    bytes=0 first_byte=-1 disc=-1 sdur=0
+    monitor_ok=false
+  fi
 
   local marker_found=false
   [[ -n "$rx_marker" ]] && grep -q -- "$rx_marker" "$rx_log" 2>/dev/null && marker_found=true
@@ -382,13 +573,17 @@ run_pair() {
 
   # ---- criteria ----
   local handshake_ok=false bytes_ok=false disc_ok=false teardown_ok=false
-  # handshake proof = end-to-end first byte within 5s: data cannot cross
+  # handshake proof = end-to-end first byte within 10s: data cannot cross
   # srtla_rec without a completed REG1/REG2/REG3 registration. For our OWN
   # receiver we additionally require the registration log marker (we own that
   # line). We do NOT gate on an external impl's exact log wording — that tests
   # their logging, not interop; marker_found is still recorded for visibility.
   # Falsifiability is preserved: --scenario port-mismatch yields no first byte.
-  if [[ "$first_byte" -ge 0 && "$first_byte" -le "$HANDSHAKE_MAX_MS" ]]; then
+  if [[ "$first_byte" -ge 0 && "$first_byte" -le "$HANDSHAKE_MAX_MS" &&
+        "$first_byte" -le "$sdur" ]] &&
+     jq -se 'add | .sink_launch_ms <= .sink_start_ms and .sink_start_ms <= .sink_ready_ms and
+       .sender_start_ms <= .srt_accept_ms and .srt_accept_ms <= .first_recv_ms and
+       .first_recv_ms <= .monitor_end_ms' "$phase_log" >/dev/null; then
     if [[ "${KIND[$receiver]}" == "local" ]]; then
       [[ -z "$rx_marker" || "$marker_found" == true ]] && handshake_ok=true
     else
@@ -397,17 +592,20 @@ run_pair() {
   fi
   [[ "$bytes" -ge 1000 ]] && bytes_ok=true
   [[ "$disc" -eq 0 ]] && disc_ok=true
-  if [[ "$sink_code" -eq 0 ]] && is_clean_exit "$sender_code" \
+  if [[ "$cleanup_ok" == true && "$sink_code" -eq 0 ]] && is_clean_exit "$sender_code" \
      && is_clean_exit "$receiver_code"; then teardown_ok=true; fi
 
   local pass=false
-  [[ "$handshake_ok" == true && "$bytes_ok" == true \
+  [[ "$monitor_ok" == true && "$handshake_ok" == true && "$bytes_ok" == true \
      && "$disc_ok" == true && "$teardown_ok" == true ]] && pass=true
 
   # 7) Compose the per-pair result.json.
   jq -n \
     --arg pair "$pair" --arg sender "$sender" --arg receiver "$receiver" \
     --arg tier "$tier" --arg scenario "$SCENARIO" \
+    --slurpfile phases "$phase_log" --arg tx "$tx_id" --arg rx "$rx_id" \
+    --argjson cleanup "$cleanup_ok" --argjson monitored "$monitor_ok" \
+    --arg so "${owners[$SINK_PORT]}" --arg ro "${owners[$SRTLA_PORT]}" --arg to "${owners[$LOCAL_SRT_PORT]}" \
     --argjson pass "$pass" \
     --argjson handshake_ok "$handshake_ok" --argjson bytes_ok "$bytes_ok" \
     --argjson disc_ok "$disc_ok" --argjson teardown_ok "$teardown_ok" \
@@ -423,7 +621,9 @@ run_pair() {
     '{
       pair:$pair, sender:$sender, receiver:$receiver, tier:$tier,
       scenario:$scenario, pass:$pass,
-      criteria:{handshake_ok:$handshake_ok, bytes_ok:$bytes_ok,
+      endpoints:{sender:$tx,receiver:$rx},phases:($phases|add),cleanup_ok:$cleanup,
+      owners:{sink:$so,receiver:$ro,sender:$to},
+      criteria:{monitor_ok:$monitored,handshake_ok:$handshake_ok, bytes_ok:$bytes_ok,
                 disconnects_ok:$disc_ok, teardown_ok:$teardown_ok},
       handshake:{marker:$marker, marker_found:$marker_found,
                  handshake_ms:$handshake_ms, max_ms:$hmax},
@@ -432,7 +632,9 @@ run_pair() {
       extended_ka_detected:$ext_ka, extended_ka_probe_run:($ext_ka_attempted==1),
       exit_codes:{sink:$sink_code, sender:$sender_code, receiver:$receiver_code},
       duration_sec:$duration, timestamp:$ts
-    }' > "${outdir}/result.json"
+    }' > "${outdir}/result.json" || die "could not write pair result"
+  jq -c '{phases,endpoints,exit_codes,cleanup_ok}' "${outdir}/result.json" >&2
+  [[ ${#RUN_CONTAINERS[@]} == 0 ]] || die "container removal failed for $pair"
 
   # 8) Prune logs on PASS unless --keep-logs.
   if [[ "$pass" == true && "$KEEP_LOGS" -eq 0 ]]; then
@@ -444,7 +646,7 @@ run_pair() {
     return 0
   else
     log "    FAIL  bytes=${bytes} first_byte_ms=${first_byte} disc=${disc}" \
-        "handshake_ok=${handshake_ok} bytes_ok=${bytes_ok} disc_ok=${disc_ok} teardown_ok=${teardown_ok}" \
+        "handshake_ok=${handshake_ok} bytes_ok=${bytes_ok} disc_ok=${disc_ok} teardown_ok=${teardown_ok} monitor_ok=${monitor_ok}" \
         "(exit sink=${sink_code} sender=${sender_code} receiver=${receiver_code})"
     return 1
   fi

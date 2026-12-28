@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# A phases file alone must not satisfy the required result upload.
+python3 - "$(dirname "$0")/../../.github/workflows/compat-matrix.yml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as workflow:
+    jobs = yaml.safe_load(workflow)["jobs"]
+for name in ("compat-blocking", "compat-informational", "upstream-drift"):
+    uploads = [s for s in jobs[name]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+    if not any(s.get("if") == "always()" and s["with"]["path"] == "tests/compat/results/**/result.json"
+               and s["with"]["if-no-files-found"] == "error" for s in uploads):
+        sys.exit(f"{name}: result.json must be required independently of diagnostics")
+PY
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/tests/compat/"{srt-sink,scenarios}
@@ -8,9 +22,18 @@ cp "$(dirname "$0")"/{matrix.yaml,run-matrix.sh,gen-ci-matrix.sh,validate-matrix
 cp "$(dirname "$0")"/scenarios/ab-*.yaml "$tmp/tests/compat/scenarios/"
 cd "$tmp"
 export PATH="$PWD:$PATH" DOCKER_HOST=unix:///nonexistent/docker.sock
-for stub in docker ffmpeg srtla_send srtla_rec tests/compat/srt-sink/srt-sink; do
+for stub in ffmpeg srtla_send srtla_rec tests/compat/srt-sink/srt-sink; do
   ln -s /bin/false "$stub"
 done
+cat > docker <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == image && $2 == inspect ]] || exit 2
+if [[ ${SILENT:-0} == 0 ]]; then
+  echo "Error response from daemon: No such image: ${!#}" >&2
+fi
+exit 1
+STUB
+chmod +x docker
 
 check_skip() {
   local expected=$1 pair=$2 rc=0
@@ -27,6 +50,13 @@ check_skip 1 oursxbelabox-receiver --pair oursxbelabox-receiver
 check_skip 0 oursxgo-irl --pair oursxgo-irl
 check_skip 0 oursxgo-srtla --sender ours --receiver go-srtla
 check_skip 0 oursxgo-srtla --pair oursxgo-srtla
+
+# An unavailable daemon or an empty error is not evidence of a missing image.
+rc=0
+SILENT=1 tests/compat/run-matrix.sh --build-dir "$PWD" --pair oursxgo-irl || rc=$?
+[[ $rc == 1 ]]
+jq -e '.pass == false and .skipped != true and .reason == "image inspection failed: go-irl"' \
+  tests/compat/results/oursxgo-irl/result.json
 
 # Change only the pair's tier, not the implementation's tier.
 python3 - <<'PY'

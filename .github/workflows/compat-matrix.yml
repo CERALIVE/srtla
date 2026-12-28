@@ -71,6 +71,9 @@ jobs:
       - name: Check missing-image verdicts
         run: bash tests/compat/test-pair-gate.sh
 
+      - name: Check timed startup and cleanup without containers
+        run: bash tests/compat/test-pair-timing.sh
+
       - name: Recompute the frozen A/B rules against their fixtures
         run: |
           python3 tests/compat/lib/ab-verdict.py --selftest
@@ -527,7 +530,17 @@ jobs:
         with:
           name: compat-results-blocking-${{ matrix.sender }}-x-${{ matrix.receiver }}
           path: tests/compat/results/**/result.json
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      - name: Upload blocking diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-blocking-${{ matrix.sender }}-x-${{ matrix.receiver }}
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
+          if-no-files-found: error
 
   # --------------------------------------------------------------------- #
   # Blocking gate — one stable status that fails if any blocking leg       #
@@ -605,6 +618,16 @@ jobs:
         with:
           name: compat-results-informational-${{ matrix.sender }}-x-${{ matrix.receiver }}
           path: tests/compat/results/**/result.json
+          if-no-files-found: error
+
+      - name: Upload informational diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-informational-${{ matrix.sender }}-x-${{ matrix.receiver }}
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
           if-no-files-found: ignore
 
   # --------------------------------------------------------------------- #
@@ -750,4 +773,14 @@ jobs:
         with:
           name: compat-results-drift
           path: tests/compat/results/**/result.json
+          if-no-files-found: error
+
+      - name: Upload drift diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-drift
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
           if-no-files-found: ignore
