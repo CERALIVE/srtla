@@ -33,6 +33,10 @@ target_link_libraries(test_common PRIVATE common_obj)
 srtla_add_test(test_nak_dedup test_nak_dedup.cpp)
 target_link_libraries(test_nak_dedup PRIVATE rec_obj common_obj)
 
+srtla_add_test(test_receiver_media test_receiver_media.cpp)
+target_link_libraries(test_receiver_media PRIVATE rec_obj common_obj)
+target_link_options(test_receiver_media PRIVATE "LINKER:--wrap=get_ms,--wrap=get_seconds")
+
 # LoadBalancer weight-mapping characterization.
 srtla_add_test(test_load_balancer test_load_balancer.cpp)
 target_link_libraries(test_load_balancer PRIVATE rec_obj common_obj)

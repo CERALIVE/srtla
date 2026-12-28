@@ -238,6 +238,13 @@ This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
 including the server-refusal behavior described in the metrics section, and
 [`AGENTS.md`](AGENTS.md) for the maintainer contract.
 
+The receiver compares complete loss reports, so two reports with the same first
+128 payload bytes can still request different repairs. It forwards SRT packets
+without padding and pads only short SRTLA keepalive and registration replies.
+It reads the sender's window in thousandths of a packet for link scoring.
+ACKs still cover ten packets per link. See the [D1 exception (2026-12-26)](docs/agents/upstream-provenance.md)
+for the affected files.
+
 ### Receiver only
 
 `cmake --install` puts exactly one binary in `bin/`: `srtla_rec`. The C `srtla_send`

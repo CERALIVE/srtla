@@ -89,7 +89,7 @@ The receiver:
 4. Broadcasts SRT ACK/NAK control packets to every connection in the group via
    `sendmmsg`, so a single bad link cannot stall retransmits
 5. Sends SRTLA ACKs to help the sender with load distribution
-6. Pads small control packets to 32 bytes (`src/protocol/pad_sendto.h`) to keep
+6. Pads small SRTLA registration and keepalive replies to 32 bytes (`src/protocol/pad_sendto.h`) to keep
    cellular NAT mappings warm
 7. Throttles registrations per source IP after repeated SRT authentication failures
    (`AUTH_FAIL_*` in `src/receiver_config.h`)
@@ -204,9 +204,9 @@ Sender                     NAT                      Receiver
    │        (NAT mapping refreshed)                     │
 ```
 
-The receiver pads every control reply smaller than 32 bytes up to 32
+The receiver pads SRTLA keepalive and registration replies smaller than 32 bytes up to 32
 (`pad_sendto`), because some carrier NATs drop tiny UDP frames instead of refreshing
-the mapping.
+the mapping. It never pads ACKs or forwarded SRT datagrams.
 
 ---
 
@@ -220,6 +220,8 @@ irlserver's Rust sender and CERALIVE's `srtla-send-rs` send it.
 The receiver latches `sender_supports_extended_keepalives` on the first such packet
 (`ConnectionStats` in `src/receiver_config.h`) and feeds the telemetry into the quality
 evaluator while it is fresh (`KEEPALIVE_STALENESS_THRESHOLD`, 2 s).
+The window is in thousandths of a packet. The receiver compares `1000 × in_flight`
+with that window for scoring, without changing the raw telemetry or ACK cadence.
 
 Senders that only emit the bare 2-byte or standard 10-byte keepalive (BELABOX, Moblin,
 the Go implementations) work exactly as before: the receiver falls back to its own
@@ -260,6 +262,11 @@ and audio glitches followed. Upstream removed the throttling; this fork inherits
 SRT-level ACK and NAK control packets from the downstream SRT server are broadcast to
 every connection in the group (`src/protocol/srt_handler.cpp`), so a retransmit
 request reaches the sender even if the link that carried the lost packet is stalled.
+
+In the other direction the receiver compares complete SRT NAK datagrams across
+the links of one group. It suppresses exact repeats for 100 ms and allows one
+repeat after that. Each group remembers up to 256 reports. A new report replaces
+one with the oldest acceptance time when full. A forgotten report can pass again.
 
 ---
 

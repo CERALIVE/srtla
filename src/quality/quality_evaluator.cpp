@@ -363,7 +363,8 @@ uint32_t QualityEvaluator::calculate_window_error_points(const ConnectionStats &
         return 0;
     }
     
-    double utilization = static_cast<double>(stats.in_flight) / stats.window;
+    // The sender reports whole packets in flight but thousandths of a packet for the window.
+    const double utilization = 1000.0 * stats.in_flight / stats.window;
     
     uint32_t points = 0;
     

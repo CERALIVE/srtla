@@ -41,10 +41,9 @@ bool is_srt_nak_packet(const char *pkt, int length) {
 }
 
 inline bool is_duplicate_nak(ConnectionGroupPtr group, const char *buffer, int length) {
-    uint64_t hash = NakDeduplicator::hash_nak_payload(reinterpret_cast<const uint8_t *>(buffer), length, 128);
     uint64_t now_ms = 0;
     get_ms(&now_ms);
-    return !NakDeduplicator::should_accept_nak(group->nak_cache(), hash, now_ms);
+    return !NakDeduplicator::should_accept_nak(group->nak_cache(), std::string(buffer, length), now_ms);
 }
 
 } // namespace
@@ -365,7 +364,7 @@ void SRTLAHandler::register_packet(ConnectionGroupPtr group,
         ack.type = htobe32(SRTLA_TYPE_ACK << 16);
         std::memcpy(&ack.acks, conn->recv_log().data(), sizeof(uint32_t) * conn->recv_log().size());
 
-        int ret = pad_sendto(srtla_socket_, &ack, sizeof(ack), 0,
+        int ret = sendto(srtla_socket_, &ack, sizeof(ack), 0,
                          reinterpret_cast<const struct sockaddr *>(&conn->address()), kAddrLen);
         if (ret != sizeof(ack)) {
             metrics::inc(metrics::SEND_ERR_ACK);

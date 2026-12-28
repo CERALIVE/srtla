@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -117,7 +118,7 @@ public:
     void set_load_balancing_enabled(bool enabled) { load_balancing_enabled_ = enabled; }
 
 
-    std::unordered_map<uint64_t, NakHashEntry> &nak_cache() { return nak_seen_hash_; }
+    std::unordered_map<std::string, NakHashEntry> &nak_cache() { return nak_cache_; }
 
     std::vector<struct sockaddr_storage> get_client_addresses() const;
     void write_socket_info_file() const;
@@ -159,7 +160,7 @@ private:
     bool load_balancing_enabled_ = true;
 
 
-    std::unordered_map<uint64_t, NakHashEntry> nak_seen_hash_;
+    std::unordered_map<std::string, NakHashEntry> nak_cache_;
     int epoll_fd_ = -1;
 };
 

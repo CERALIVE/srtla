@@ -32,8 +32,8 @@ The CERALIVE layer:
 
 ## UPSTREAM RELATIONSHIP
 
-Keep `src/` unchanged in non-sync PRs except for the approved server-refusal
-change. See [provenance](docs/agents/upstream-provenance.md) for its exact files.
+Keep `src/` unchanged outside syncs and the exceptions in
+[provenance](docs/agents/upstream-provenance.md).
 
 Only one permanent remote, `origin` (`CERALIVE/srtla`). Upstream is a **transient**
 remote named `irlserver`: add, fetch with an explicit refspec, pin-verify the SHA, merge
@@ -41,10 +41,11 @@ with a true merge commit, remove the remote before any push or PR. Merges are **
 and deliberate**; no auto-sync, no bots, no scheduled update PRs. `compat-matrix.yml`'s
 weekly `upstream-drift` job only *reports* new upstream commits; it changes nothing.
 
-Receiver changes go upstream first or stay in `tests/compat/patches/` for measurement.
-The sole approved fork change keeps the bond when the SRT server is gone, handles that
-server's queued packets before forgetting its session, tells its later packets apart by
-SRT session, and counts refusals. No wire change.
+Exceptions: preserve bonds on server refusal; D1 (2026-12-26) permits exact NAK
+matching (`src/connection/connection_group.h`, `src/utils/nak_dedup.{h,cpp}`),
+unaltered SRT and ACKs (`src/protocol/{srt,srtla}_handler.cpp`) and window units
+(`src/quality/quality_evaluator.cpp`) with packet and ACK parity. Other changes go
+upstream first or stay in `tests/compat/patches/` for measurement.
 The D21 keepalive-cadence patch is the model: `git apply --check` passes forward and
 fails in reverse. CI checks forward application only.
 
@@ -156,8 +157,7 @@ only that section except for the server-refusal metrics correction.
 - **No auto-sync with upstream**, and never leave the `irlserver` remote attached at
   push or PR time.
 - **No scheduler or quality-evaluator tuning** (RTT tiers, jitter scoring, cadence
-  changes) outside a pre-registered A/B on the harness. Upstream's evaluator was
-  IRL-tested against upstream's sender; it stays verbatim until measured.
+  changes) outside a pre-registered A/B on the harness. D1 changes no thresholds.
 - **No CalVer, no version bumps of any kind** on this repo.
 - **No path above the repo root in any tracked file.** CI runs this repo standalone.
 - `.omo/` and the `build*` directories are untracked scratch; stage with explicit
