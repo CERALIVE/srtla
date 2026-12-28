@@ -22,30 +22,17 @@ uint64_t NakDeduplicator::hash_nak_payload(const uint8_t *buffer, int length, in
     return hash;
 }
 
-bool NakDeduplicator::should_accept_nak(std::unordered_map<uint64_t, NakHashEntry> &cache,
-                                        uint64_t hash,
-                                        uint64_t current_time_ms) {
-    auto it = cache.find(hash);
-    if (it == cache.end()) {
-        cache.emplace(hash, NakHashEntry{current_time_ms, 0});
-        return true;
-    }
-
-if (current_time_ms < it->second.timestamp_ms) {
-        // Clock moved backwards, treat as within suppression window
-        return false;
-    }
-    
-    if (current_time_ms - it->second.timestamp_ms < SUPPRESS_MS) {
+bool NakDeduplicator::accept_repeat(NakHashEntry &entry, uint64_t current_time_ms) {
+    if (current_time_ms < entry.timestamp_ms || current_time_ms - entry.timestamp_ms < SUPPRESS_MS) {
         return false;
     }
 
-    if (it->second.repeat_count >= MAX_REPEATS) {
+    if (entry.repeat_count >= MAX_REPEATS) {
         return false;
     }
 
-    it->second.timestamp_ms = current_time_ms;
-    ++it->second.repeat_count;
+    entry.timestamp_ms = current_time_ms;
+    ++entry.repeat_count;
     return true;
 }
 

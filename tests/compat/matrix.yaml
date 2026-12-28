@@ -96,15 +96,15 @@ receivers:
       out of scope — see the belabox-srtla-send note and docs/COMPATIBILITY.md.
 
   - name: openirl-receiver
-    repo: https://github.com/OpenIRL/srtla-receiver
-    pin: d8fd677812b5706008dd329ba6239429ec5bc51c
+    repo: https://github.com/OpenIRL/srtla
+    pin: e9ba6a36ffaf179e92e06c7e3967637959fff363
     role: receiver
     build: docker/openirl-receiver/Dockerfile
     tier: blocking
     notes: >-
-      OpenIRL receiver. The compat image builds only the srtla_rec component
-      (the SRTLA->SRT forwarder) from https://github.com/OpenIRL/srtla pinned at
-      e9ba6a36ffaf179e92e06c7e3967637959fff363 (OPENIRL_SRTLA_REF build ARG).
+      The compat image builds only the srtla_rec forwarder at the pin above
+      (OPENIRL_SRTLA_REF). OpenIRL/srtla-receiver at
+      d8fd677812b5706008dd329ba6239429ec5bc51c is management stack provenance only.
       The full OpenIRL management stack (srt-live-server + streamid/apikey auth)
       is intentionally omitted: it cannot forward to a plain SRT sink and so
       does not fit the SRTLA_PORT/SRT_TARGET_HOST/SRT_TARGET_PORT env contract
@@ -153,20 +153,16 @@ pairs:
   # beyond our own srtla_rec. All basic healthy-stream pairs (scenario=stream, no
   # netem) so they stay unprivileged (impairment/netem lives only in the
   # privileged jobs); tier mirrors the matching `ours -> <receiver>` pair.
-  # `skip_if_missing: true` tracks the harness' existing auto-SKIP when the
-  # sender or receiver image is unbuilt — never a hard failure. No standalone
-  # irlserver srtla_rec exists here (irlserver is sender-only); go-irl/go-srtla
-  # cover Go.
+  # A missing image fails a blocking pair. irlserver also maintains a receiver
+  # (the upstream of ours); only its sender is registered separately here.
   - sender: ceralive-srtla-send-rs
     receiver: belabox-srtla-rec
     tier: blocking
-    skip_if_missing: true
     notes: "Rust fork sender -> oldest-srtla2 BELABOX receiver (backward-compat wire proof)"
 
   - sender: ceralive-srtla-send-rs
     receiver: openirl-receiver
     tier: blocking
-    skip_if_missing: true
     notes: "Rust fork sender -> OpenIRL srtla_rec (SRTLA-path-only image)"
 
   - sender: moblin-mock
@@ -194,9 +190,7 @@ pairs:
     receiver: go-irl
     tier: informational
 
-  # The Rust fork sender vs the Go receivers (see the blocking-tier block above
-  # for the skip_if_missing rationale). Informational to match the receivers'
-  # own tier and the `ours -> go-*` pairs.
+  # Missing images may still skip informational pairs.
   - sender: ceralive-srtla-send-rs
     receiver: go-srtla
     tier: informational

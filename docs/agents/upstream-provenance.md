@@ -29,13 +29,40 @@ with each upstream SHA above. Recheck this record on an upstream sync.
 ### Approved fork exception: SRT server refusal
 
 Relative to `95cf49ba42389833ed201ae0896ee65aee208f02`, only these files may
-change for this fix. Other non-sync PRs still require an empty `src/` diff.
+change for this fix. Non-sync changes must stay within the listed exceptions.
 
 | Paths | Reason |
 |---|---|
 | `src/protocol/srt_handler.cpp`, `src/protocol/srt_handler.h`, `src/connection/connection_group.h` | Keep uplinks on refusal, handle the old server's queued packets before forgetting its session, tell its later packets apart by SRT session and packet number, limit warnings and tolerate transient reads. |
 | `src/protocol/forward_policy.h`, `src/protocol/test_forward_policy.cpp` | Distinguish refusal from congestion and fatal errors. |
 | `src/metrics/prometheus.h`, `src/metrics/prometheus.cpp` | One refusal counter covers sends and reads, separate from congestion and fatal sends. |
+
+### Approved fork exception: receiver media (D1, 2026-12-26)
+
+Relative to `8ca644f359be43eab9ad409a30f359bb5d223df6`:
+
+| Paths | Reason |
+|---|---|
+| `src/connection/connection_group.h`, `src/utils/nak_dedup.h`, `src/utils/nak_dedup.cpp` | Keep bounded, byte-exact report keys rather than trusting a prefix hash. Retain the 100 ms interval and one repeat for remembered reports. |
+| `src/protocol/srtla_handler.cpp` | Compare the entire incoming NAK, including its destination. Send the ACK without padding. |
+| `src/protocol/srt_handler.cpp` | Preserve short SRT packets from the server instead of adding zeros. |
+| `src/quality/quality_evaluator.cpp` | Convert packets in flight to the window's thousandths for scoring only. No threshold or scheduling changes. |
+
+`tests/test_receiver_media.cpp` checks the receiver on two loopback links.
+The units correction requires identical forwarded packets and ACKs on replay.
+
+### Approved fork exception: registration retries (D1, 2026-12-26)
+
+Relative to `099d1725e6698de7b6cfde1bee721eac4bda1b60`:
+
+| Paths | Reason |
+|---|---|
+| `src/receiver_config.h` | Allow 10 seconds for the first link to join. |
+| `src/connection/connection_group.h`, `src/connection/connection_group.cpp` | Remember the first join even if every link drops before media arrives. |
+| `src/protocol/srtla_handler.cpp` | Replay the original REG2 before allocating a slot. Enforce the original deadline between cleanup runs. |
+
+`tests/test_registration_handshake.cpp` and `tests/test_ghost_group_eviction.cpp`
+cover lost replies, identity, capacity and expiry using logical time.
 
 ## Other upstream-owned files
 

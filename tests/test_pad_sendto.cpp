@@ -6,7 +6,7 @@
 
     `pad_sendto` zero-pads UDP control packets to a 32-byte minimum
     so cellular/NAT path keepalive thresholds don't drop tiny SRTLA
-    control frames (KEEPALIVE, REG_ERR, REG_NGP, REG3, SRTLA_ACK).
+    control frames (KEEPALIVE, REG_ERR, REG_NGP, REG3).
     For payloads >= 32 bytes it is a passthrough.
 
     Test strategy: bind a localhost UDP socket pair, call pad_sendto

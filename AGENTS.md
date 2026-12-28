@@ -32,8 +32,8 @@ The CERALIVE layer:
 
 ## UPSTREAM RELATIONSHIP
 
-Keep `src/` unchanged in non-sync PRs except for the approved server-refusal
-change. See [provenance](docs/agents/upstream-provenance.md) for its exact files.
+Keep `src/` unchanged outside syncs and the exceptions in
+[provenance](docs/agents/upstream-provenance.md).
 
 Only one permanent remote, `origin` (`CERALIVE/srtla`). Upstream is a **transient**
 remote named `irlserver`: add, fetch with an explicit refspec, pin-verify the SHA, merge
@@ -41,10 +41,12 @@ with a true merge commit, remove the remote before any push or PR. Merges are **
 and deliberate**; no auto-sync, no bots, no scheduled update PRs. `compat-matrix.yml`'s
 weekly `upstream-drift` job only *reports* new upstream commits; it changes nothing.
 
-Receiver changes go upstream first or stay in `tests/compat/patches/` for measurement.
-The sole approved fork change keeps the bond when the SRT server is gone, handles that
-server's queued packets before forgetting its session, tells its later packets apart by
-SRT session, and counts refusals. No wire change.
+Exceptions: preserve bonds on server refusal; D1 (2026-12-26) permits exact NAK
+matching (`src/connection/connection_group.h`, `src/utils/nak_dedup.{h,cpp}`),
+unaltered SRT and ACKs (`src/protocol/{srt,srtla}_handler.cpp`) and window units
+(`src/quality/quality_evaluator.cpp`) with packet and ACK parity. D1: REG1 retries
+(`src/receiver_config.h`, `src/connection/connection_group.{h,cpp}`, same SRTLA
+handler). Others go upstream first or in `tests/compat/patches/` for measurement.
 The D21 keepalive-cadence patch is the model: `git apply --check` passes forward and
 fails in reverse. CI checks forward application only.
 
@@ -78,7 +80,7 @@ Dual-stack registration: `tests/test_dualstack_registration.cpp`.
 | `build-check.yml` | AMD64 + ARM64 build, `ctest`, `Verify receiver-only install` | bounded ccache, revision-keyed |
 | `static-analysis.yml` | `clang-tidy` (runs both contract scripts first), `test` | `-DSRTLA_BUILD_TESTS=OFF` for tidy |
 | `compat-matrix.yml` | `harness-selftest`, `hosted-jitter`, `generate-matrix`, `compat-blocking` + gate, `compat-informational` + gate, `pcap-replay`, `upstream-drift` | matrix generated from `matrix.yaml` |
-| `build-and-push.yml` | main push or manual dispatch | requires green Build Check and Static Analysis jobs on a `main` push of the exact SHA |
+| `build-and-push.yml` | main push or manual dispatch | requires green Build Check, Static Analysis and Blocking tier on a `main` push of the exact SHA |
 
 The canonical and default branch is `main`; the former canonical history is retained
 on `legacy`. The gate workflows filter pushes and PRs to `main`.
@@ -93,8 +95,11 @@ Do not weaken a job to get green, and do not add a workflow that publishes anyth
   `ab_campaigns`, `invariants`. Every entry is addressed by exactly one of `pin:`
   (40-hex, third-party, immutable) or `ref:` (a CERALIVE canonical branch or published
   release tag). `validate-matrix.py` enforces the rule and the declared pair
-  counts; `gen-ci-matrix.sh` feeds CI and marks each build `immutable: true|false`.
-- The CERALIVE sender pair is built **from source** at its `ref`. This repo consumes no
+  counts; `gen-ci-matrix.sh` marks each build `immutable: true|false`.
+  Select images by pair endpoints, not implementation tier.
+- A skipped blocking pair fails the gate. Informational image skips stay nonblocking.
+- Resolve the CERALIVE sender branch once per matrix and use that commit for
+  both the image cache and the **source build**. This repo consumes no
   sender release artifact and no `.deb`; if a sender ref resolution fails in CI the fix
   is the ref in `matrix.yaml`, never a skipped job.
 - The sender registry and Dockerfile default use `CERALIVE/srtla-send-rs` `main`;
@@ -153,8 +158,7 @@ only that section except for the server-refusal metrics correction.
 - **No auto-sync with upstream**, and never leave the `irlserver` remote attached at
   push or PR time.
 - **No scheduler or quality-evaluator tuning** (RTT tiers, jitter scoring, cadence
-  changes) outside a pre-registered A/B on the harness. Upstream's evaluator was
-  IRL-tested against upstream's sender; it stays verbatim until measured.
+  changes) outside a pre-registered A/B on the harness. D1 changes no thresholds.
 - **No CalVer, no version bumps of any kind** on this repo.
 - **No path above the repo root in any tracked file.** CI runs this repo standalone.
 - `.omo/` and the `build*` directories are untracked scratch; stage with explicit

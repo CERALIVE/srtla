@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -34,6 +35,9 @@ public:
     const std::vector<ConnectionPtr> &connections() const { return conns_; }
 
     time_t created_at() const { return created_at_; }
+
+    // Losing all links, even before media arrives, does not reopen REG1.
+    bool awaiting_first_link() const { return !joined_ && !data_seen_ && conns_.empty(); }
 
     // True once the group has forwarded at least one real SRT packet. Used to
     // distinguish authenticated, streaming groups from unauthenticated "ghost"
@@ -117,7 +121,7 @@ public:
     void set_load_balancing_enabled(bool enabled) { load_balancing_enabled_ = enabled; }
 
 
-    std::unordered_map<uint64_t, NakHashEntry> &nak_cache() { return nak_seen_hash_; }
+    std::unordered_map<std::string, NakHashEntry> &nak_cache() { return nak_cache_; }
 
     std::vector<struct sockaddr_storage> get_client_addresses() const;
     void write_socket_info_file() const;
@@ -147,6 +151,7 @@ private:
     std::array<char, SRTLA_ID_LEN> id_ {};
     std::vector<ConnectionPtr> conns_;
     time_t created_at_ = 0;
+    bool joined_ = false;
     bool data_seen_ = false;
     bool established_ = false;
     std::vector<SrtSession> sessions_; // The last ones, oldest first.
@@ -159,7 +164,7 @@ private:
     bool load_balancing_enabled_ = true;
 
 
-    std::unordered_map<uint64_t, NakHashEntry> nak_seen_hash_;
+    std::unordered_map<std::string, NakHashEntry> nak_cache_;
     int epoll_fd_ = -1;
 };
 

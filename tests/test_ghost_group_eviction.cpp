@@ -2,44 +2,8 @@
     srtla - SRT transport proxy with link aggregation
     Copyright (C) 2026 CeraLive
 
-    RED tests — ghost-group eviction (pre-cherry-pick of upstream 7855012).
-
-    Unauthenticated REG1 packets create connection groups before any SRT
-    handshake. Today an empty group is held for the full GROUP_TIMEOUT (30s) and
-    the table is hard-capped at MAX_GROUPS with REG_ERR at the cap, so an
-    attacker can flood "ghost" groups (registered, never streamed) and lock out
-    the real broadcaster. Commit 7855012 hardens this:
-
-      * a group that never forwarded real SRT data is reaped at the shorter
-        PENDING_GROUP_TIMEOUT (5s) instead of GROUP_TIMEOUT (30s);
-      * when the table is full, a new REG1 evicts the OLDEST ghost group before
-        rejecting, instead of returning REG_ERR outright;
-      * once a group forwards real SRT traffic it is promoted (mark_data_seen)
-        and is no longer reaped early or evictable, so active streams and
-        cellular reconnects survive a flood.
-
-    This suite asserts that hardened behavior. It is RED on current main: the
-    behavior is absent, so the discriminating cases below fail today and go
-    green after the cherry-pick — with no edits to this file.
-
-    Compile-on-main constraint. The cherry-pick adds new public symbols
-    (ConnectionGroup::has_seen_data/mark_data_seen,
-    ConnectionRegistry::evict_oldest_pending_group, and the
-    PENDING_GROUP_TIMEOUT constant). Referencing any of them by name would break
-    compilation on current main and turn "RED test" into "build failure". So the
-    suite is written strictly against the public API that exists BOTH before and
-    after the cherry-pick:
-
-      * promotion (data_seen) is induced only through the production data path —
-        a real SRT data packet pushed through SRTLAHandler, the sole caller of
-        mark_data_seen() — never by touching the flag directly;
-      * PENDING_GROUP_TIMEOUT (5s) is mirrored locally as kPendingGroupTimeout;
-      * the reaper is driven by ConnectionRegistry::cleanup_inactive(ts, cb)
-        through its injected logical clock — no wall-clock waits anywhere.
-
-    Tests that need to distinguish before/after behavior assert on observable
-    public effects (group survival, REG2 vs REG_ERR replies), so they read as a
-    behavioral spec and pass unmodified once the fix lands.
+    Exercise pending expiry and eviction with logical time. Promote groups
+    through the handler so the tests also cover reconnects after real traffic.
 */
 
 #include <gtest/gtest.h>
@@ -80,12 +44,8 @@ using srtla::test::pkt_type;
 
 namespace {
 
-// Local mirror of the PENDING_GROUP_TIMEOUT the cherry-pick adds to
-// receiver_config.h (5s). Declared here so the suite compiles against current
-// main, where the constant does not yet exist. Kept well below GROUP_TIMEOUT
-// (30s); every reaper advance in this file stays inside that window so a green
-// result can only come from the pending-timeout path, never the 30s fallback.
-constexpr time_t kPendingGroupTimeout = 5;
+// Independent of the production setting so a timeout change cannot move both.
+constexpr time_t kPendingGroupTimeout = 10;
 
 // Strictly-increasing, far-apart logical time base per test. cleanup_inactive
 // keeps a process-static `last_run` (shared across every ConnectionRegistry
@@ -171,14 +131,12 @@ std::shared_ptr<Connection> make_loopback_conn(uint16_t port, time_t ts) {
 
 // (a) A ghost group (registered, never forwarded SRT data) is reaped at
 // PENDING_GROUP_TIMEOUT, not held for the full GROUP_TIMEOUT.
-// RED on main: today an empty group survives until 30s, so it is still present
-// at t0+6.
 TEST(GhostGroupEviction, GhostGroupReapedAtPendingTimeout) {
     time_t t0 = fresh_base();
     ConnectionRegistry reg;
     reg.add_group(make_ghost_group(0x6057u, t0)); // no connections, never streamed
 
-    // 6s of life: past PENDING_GROUP_TIMEOUT(5), far short of GROUP_TIMEOUT(30).
+    // 11s: past the pending deadline, well short of the ordinary 30s.
     reg.cleanup_inactive(t0 + kPendingGroupTimeout + 1, nullptr);
 
     EXPECT_EQ(reg.groups().size(), 0u)
@@ -186,25 +144,45 @@ TEST(GhostGroupEviction, GhostGroupReapedAtPendingTimeout) {
            "not held for the full GROUP_TIMEOUT";
 }
 
-// (a, lower boundary) A ghost younger than PENDING_GROUP_TIMEOUT is NOT reaped
-// yet — the aggressive reap must not fire immediately. Passes before and after
-// the fix; pins that the pending window is a window, not a zero-grace drop.
 TEST(GhostGroupEviction, GhostGroupRetainedBeforePendingTimeout) {
-    time_t t0 = fresh_base();
-    ConnectionRegistry reg;
-    reg.add_group(make_ghost_group(0x6057u, t0));
+    for (int age : {4, 5, 6, 9, 10}) {
+        SCOPED_TRACE(age);
+        time_t t0 = fresh_base();
+        ConnectionRegistry reg;
+        reg.add_group(make_ghost_group(0x6057u, t0));
+        reg.cleanup_inactive(t0 + age, nullptr);
+        EXPECT_EQ(reg.groups().size(), 1u);
+    }
+}
 
-    // 4s: still inside PENDING_GROUP_TIMEOUT(5).
-    reg.cleanup_inactive(t0 + kPendingGroupTimeout - 1, nullptr);
-
-    EXPECT_EQ(reg.groups().size(), 1u)
-        << "a ghost younger than PENDING_GROUP_TIMEOUT must not be reaped yet";
+TEST(GhostGroupEviction, PendingRetryAtCapacityKeepsEveryGroupAndOriginalDeadline) {
+    const time_t t0 = fresh_base();
+    HandlerHarness h;
+    auto link = h.make_client();
+    const auto id = make_client_id(42);
+    link.send_reg1(id);
+    ASSERT_EQ(h.pump(t0), 1);
+    std::vector<uint8_t> first, retry;
+    ASSERT_TRUE(link.recv_one(first));
+    ASSERT_EQ(first.size(), SRTLA_TYPE_REG2_LEN);
+    ASSERT_EQ(pkt_type(first), SRTLA_TYPE_REG2);
+    ASSERT_EQ(h.registry().groups().size(), 1u);
+    for (int i = 1; i < MAX_GROUPS; ++i) {
+        h.registry().add_group(make_ghost_group(i, t0 + 1));
+    }
+    const auto before = h.registry().groups();
+    link.send_reg1(id);
+    ASSERT_EQ(h.pump(t0 + 6), 1);
+    ASSERT_TRUE(link.recv_one(retry));
+    EXPECT_EQ(retry, first);
+    EXPECT_EQ(h.registry().groups(), before);
+    h.registry().cleanup_inactive(t0 + 11, nullptr);
+    EXPECT_FALSE(group_present(h.registry(), before.front()));
+    EXPECT_EQ(h.registry().groups().size(), MAX_GROUPS - 1u);
 }
 
 // (b) A flood that fills the table with ghost groups must not lock out a new
 // registration: the oldest ghost is evicted and the REG1 is admitted (REG2).
-// RED on main: at the cap a new REG1 is rejected with REG_ERR and no ghost is
-// evicted.
 TEST(GhostGroupEviction, FloodEvictsOldestGhostToAdmitRegistration) {
     time_t t0 = fresh_base();
     HandlerHarness h;
@@ -233,8 +211,7 @@ TEST(GhostGroupEviction, FloodEvictsOldestGhostToAdmitRegistration) {
 
 // (c) A group that has forwarded real SRT data is promoted: it survives the
 // pending-group reap while a never-streamed ghost beside it is reaped at the
-// same 5s pass. RED on main: today the ghost is still alive at t0+6 (held to
-// 30s), so the "ghost reaped" expectation fails.
+// same pass at 11 seconds.
 TEST(GhostGroupEviction, DataSeenGroupSurvivesPendingReapWhileGhostReaped) {
     time_t t0 = fresh_base();
     HandlerHarness h;
@@ -250,7 +227,7 @@ TEST(GhostGroupEviction, DataSeenGroupSurvivesPendingReapWhileGhostReaped) {
     ConnectionGroupPtr ghost = make_ghost_group(0x6057u, t0);
     h.registry().add_group(ghost);
 
-    // One reap pass at t0+6: past PENDING_GROUP_TIMEOUT(5), short of GROUP_TIMEOUT(30).
+    // One reap pass at t0+11, short of GROUP_TIMEOUT(30).
     h.registry().cleanup_inactive(t0 + kPendingGroupTimeout + 1, nullptr);
 
     EXPECT_TRUE(group_present(h.registry(), streamed))
@@ -263,8 +240,7 @@ TEST(GhostGroupEviction, DataSeenGroupSurvivesPendingReapWhileGhostReaped) {
 // (d) Eviction under table pressure never touches a data-seen group — even when
 // it is the OLDEST group of all (reconnect-safety). The real broadcaster
 // streamed, lost its link, and must keep its slot while a ghost is evicted for
-// the newcomer. RED on main: the newcomer is rejected with REG_ERR and no ghost
-// is evicted.
+// the newcomer.
 TEST(GhostGroupEviction, EvictionSkipsDataSeenGroupUnderTablePressure) {
     time_t t0 = fresh_base();
     HandlerHarness h;

@@ -17,6 +17,7 @@ extern "C" {
 
 #include "../metrics/prometheus.h"
 #include "../quality/quality_evaluator.h"
+#include "../utils/network_utils.h"
 
 namespace srtla::protocol {
 
@@ -27,9 +28,14 @@ using srtla::utils::NakDeduplicator;
 namespace {
 constexpr socklen_t kAddrLen = sizeof(struct sockaddr_storage);
 
-ConnectionGroupPtr find_group_by_id(connection::ConnectionRegistry &registry,
-                                     const uint8_t *id) {
-    return registry.find_group_by_id(reinterpret_cast<const char *>(id));
+// The event loop processes registrations before its periodic cleanup.
+void discard_expired_registration(connection::ConnectionRegistry &registry,
+                                  ConnectionGroupPtr &group, time_t ts) {
+    if (group && group->awaiting_first_link() && group->created_at() + PENDING_GROUP_TIMEOUT < ts) {
+        registry.remove_group(group);
+        metrics::inc(metrics::GROUPS_REMOVED_IDLE);
+        group.reset();
+    }
 }
 
 bool is_srt_nak_packet(const char *pkt, int length) {
@@ -41,10 +47,9 @@ bool is_srt_nak_packet(const char *pkt, int length) {
 }
 
 inline bool is_duplicate_nak(ConnectionGroupPtr group, const char *buffer, int length) {
-    uint64_t hash = NakDeduplicator::hash_nak_payload(reinterpret_cast<const uint8_t *>(buffer), length, 128);
     uint64_t now_ms = 0;
     get_ms(&now_ms);
-    return !NakDeduplicator::should_accept_nak(group->nak_cache(), hash, now_ms);
+    return !NakDeduplicator::should_accept_nak(group->nak_cache(), std::string(buffer, length), now_ms);
 }
 
 } // namespace
@@ -218,26 +223,14 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
         return -1;
     }
 
-    // When the group table is full, try to reclaim a slot from a ghost group
-    // (registered but never streamed) before rejecting. This keeps an
-    // unauthenticated REG1 flood from locking out the real broadcaster: its
-    // REG1 evicts the oldest ghost, and once it completes REG2 and starts
-    // streaming the group is marked as having data and is no longer evictable.
-    if (registry_.groups().size() >= MAX_GROUPS && !registry_.evict_oldest_pending_group()) {
-        uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
-        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
-               reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
-        metrics::inc(metrics::GROUP_REG_TABLE_FULL);
-        spdlog::error("[{}:{}] Group registration failed: Max groups reached",
-                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
-                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))));
-        return -1;
-    }
-
-    ConnectionGroupPtr existing_group;
-    ConnectionPtr existing_conn;
-    registry_.find_by_address(addr, existing_group, existing_conn);
-    if (existing_group) {
+    const char *client_id = buffer + 2;
+    ConnectionGroupPtr group;
+    ConnectionPtr conn;
+    registry_.find_by_address(addr, group, conn);
+    discard_expired_registration(registry_, group, ts);
+    const bool retry = group != nullptr;
+    if (retry && (!group->awaiting_first_link() ||
+                  utils::NetworkUtils::constant_time_compare(group->id().data(), client_id, SRTLA_ID_LEN / 2) != 0)) {
         uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
         pad_sendto(srtla_socket_, &header, sizeof(header), 0,
                reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
@@ -248,9 +241,22 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
         return -1;
     }
 
-    char *client_id = const_cast<char *>(buffer + 2);
-    auto group = std::make_shared<srtla::connection::ConnectionGroup>(client_id, ts);
-    group->set_last_address(*addr);
+    // A retry needs no new slot, even when this group is the oldest one.
+    if (!retry && registry_.groups().size() >= MAX_GROUPS && !registry_.evict_oldest_pending_group()) {
+        uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
+        pad_sendto(srtla_socket_, &header, sizeof(header), 0,
+               reinterpret_cast<const struct sockaddr *>(addr), kAddrLen);
+        metrics::inc(metrics::GROUP_REG_TABLE_FULL);
+        spdlog::error("[{}:{}] Group registration failed: Max groups reached",
+                      print_addr(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))),
+                      port_no(const_cast<struct sockaddr *>(reinterpret_cast<const struct sockaddr *>(addr))));
+        return -1;
+    }
+
+    if (!retry) {
+        group = std::make_shared<connection::ConnectionGroup>(client_id, ts);
+        group->set_last_address(*addr);
+    }
 
     char out_buf[SRTLA_TYPE_REG2_LEN];
     uint16_t header = htobe16(SRTLA_TYPE_REG2);
@@ -267,6 +273,9 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
         return -1;
     }
 
+    if (retry) {
+        return 0;
+    }
     registry_.add_group(group);
     metrics::inc(metrics::GROUP_REGISTRATIONS);
     spdlog::info("[{}:{}] [Group: {}] Group registered",
@@ -277,8 +286,8 @@ int SRTLAHandler::register_group(const struct sockaddr_storage *addr, const char
 }
 
 int SRTLAHandler::register_connection(const struct sockaddr_storage *addr, const char *buffer, time_t ts) {
-    const uint8_t *id = reinterpret_cast<const uint8_t *>(buffer + 2);
-    auto group = find_group_by_id(registry_, id);
+    auto group = registry_.find_group_by_id(buffer + 2);
+    discard_expired_registration(registry_, group, ts);
     if (!group) {
         uint16_t header = htobe16(SRTLA_TYPE_REG_NGP);
         pad_sendto(srtla_socket_, &header, sizeof(header), 0,
@@ -293,6 +302,7 @@ int SRTLAHandler::register_connection(const struct sockaddr_storage *addr, const
     ConnectionGroupPtr tmp_group;
     ConnectionPtr conn;
     registry_.find_by_address(addr, tmp_group, conn);
+    discard_expired_registration(registry_, tmp_group, ts);
     if (tmp_group && tmp_group != group) {
         uint16_t header = htobe16(SRTLA_TYPE_REG_ERR);
         pad_sendto(srtla_socket_, &header, sizeof(header), 0,
@@ -365,7 +375,7 @@ void SRTLAHandler::register_packet(ConnectionGroupPtr group,
         ack.type = htobe32(SRTLA_TYPE_ACK << 16);
         std::memcpy(&ack.acks, conn->recv_log().data(), sizeof(uint32_t) * conn->recv_log().size());
 
-        int ret = pad_sendto(srtla_socket_, &ack, sizeof(ack), 0,
+        int ret = sendto(srtla_socket_, &ack, sizeof(ack), 0,
                          reinterpret_cast<const struct sockaddr *>(&conn->address()), kAddrLen);
         if (ret != sizeof(ack)) {
             metrics::inc(metrics::SEND_ERR_ACK);

@@ -41,6 +41,7 @@ ConnectionGroup::~ConnectionGroup() {
 
 void ConnectionGroup::add_connection(const ConnectionPtr &conn) {
     conns_.push_back(conn);
+    joined_ = true;
 }
 
 void ConnectionGroup::remove_connection(const ConnectionPtr &conn) {

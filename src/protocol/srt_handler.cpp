@@ -3,7 +3,6 @@
 #endif
 #include "srt_handler.h"
 #include "forward_policy.h"
-#include "pad_sendto.h"
 
 #include <arpa/inet.h>
 
@@ -246,7 +245,7 @@ bool SRTHandler::handle_srt_packet(connection::ConnectionGroupPtr group, char *b
                          static_cast<void *>(group.get()), sent, msg_count);
         }
     } else {
-        int ret = pad_sendto(srtla_socket_, buf, n, 0,
+        int ret = sendto(srtla_socket_, buf, n, 0,
                          reinterpret_cast<const struct sockaddr *>(&group->last_address()), sizeof(struct sockaddr_storage));
         if (ret != n) {
             metrics::inc(metrics::SEND_ERR_DOWNSTREAM);

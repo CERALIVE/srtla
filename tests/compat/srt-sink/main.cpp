@@ -112,6 +112,9 @@ struct Result {
   int64_t first_byte_ms = -1;
   int disconnects = 0;
   uint64_t duration_ms = 0;
+  uint64_t start_ms = 0;
+  int64_t accept_ms = -1;
+  uint64_t receive_end_ms = 0;
   uint64_t ts_packets = 0;
   uint64_t ts_sync_errors = 0;
   uint64_t ts_cc_errors = 0;
@@ -258,13 +261,16 @@ bool write_result(const std::string &path, const Result &r) {
                ", \"nakreport_readback\": %d, \"lossmaxttl_readback\": %d"
                ", \"reorderfreeze_readback\": %d"
                ", \"periodicnakgate_readback\": %d"
+               ", \"start_ms\": %" PRIu64 ", \"accept_ms\": %" PRId64
+               ", \"receive_end_ms\": %" PRIu64
                "}\n",
                r.bytes_received, r.first_byte_ms, r.disconnects, r.duration_ms,
                r.ts_packets, r.ts_sync_errors, r.ts_cc_errors, r.pkt_rcv_loss,
                r.pkt_rcv_drop, r.pkt_retrans, r.pkt_rcv_total, r.pkt_rcv_unique,
                r.packetfilter.c_str(),
                r.nakreport_readback, r.lossmaxttl_readback,
-               r.reorderfreeze_readback, r.periodicnakgate_readback);
+               r.reorderfreeze_readback, r.periodicnakgate_readback,
+               r.start_ms, r.accept_ms, r.receive_end_ms);
   std::fflush(f);
   std::fclose(f);
   if (std::rename(tmp.c_str(), path.c_str()) != 0) {
@@ -290,6 +296,7 @@ int main(int argc, char **argv) {
 
   const uint64_t start_ms = now_ms();
   Result res;
+  res.start_ms = start_ms;
   tscont::Tracker ts;
 
   // Snapshot a data socket's SRT loss/retrans counters into the running totals
@@ -470,6 +477,7 @@ int main(int argc, char **argv) {
           continue;
         }
         client = in;
+        if (res.accept_ms < 0) res.accept_ms = static_cast<int64_t>(now_ms());
         int cno = 0;
         srt_setsockflag(client, SRTO_RCVSYN, &cno, sizeof(cno));
         int cev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
@@ -563,6 +571,8 @@ int main(int argc, char **argv) {
     }
   }
 
+  // Cleanup can block after reception stops. Its duration is not coverage.
+  res.receive_end_ms = now_ms();
   if (client != SRT_INVALID_SOCK) {
     accumulate_stats(client);
     srt_close(client);

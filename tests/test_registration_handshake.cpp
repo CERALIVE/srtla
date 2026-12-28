@@ -32,10 +32,7 @@
     REG1 client_id followed by 128 receiver-generated random bytes
     (ConnectionGroup ctor). find_group_by_id() matches the full 256 bytes.
 
-    Every test here asserts the CURRENT, shipped behavior (characterization).
-    Behaviors that look surprising but are intentional/defensible are called
-    out in comments; genuine defects would be tagged *_KNOWNBUG and logged in
-    tests/KNOWN_BUGS.md (none found -- the file records that).
+    Pending retries must recover a lost reply without starting a new group.
 */
 
 #include <gtest/gtest.h>
@@ -380,9 +377,9 @@ TEST_F(RegHandshakeTest, Reg2WithWrongFullIdSendsNgp) {
         << "rejected REG2 must not add a connection";
 }
 
-// --- Duplicate REG1 from the same source: idempotent group, REG_ERR ---------
+// --- Lost REG2: retry the same registration without extending its lifetime. ---
 
-TEST_F(RegHandshakeTest, DuplicateReg1SameSourceKeepsSingleGroupAndRepliesRegErr) {
+TEST_F(RegHandshakeTest, DuplicateReg1SameSourceReplaysOriginalReg2) {
     int client = make_client();
     auto cid = make_client_id(0x88);
 
@@ -392,17 +389,91 @@ TEST_F(RegHandshakeTest, DuplicateReg1SameSourceKeepsSingleGroupAndRepliesRegErr
     ASSERT_EQ(recv_reply(client, reg2, sizeof(reg2)), SRTLA_TYPE_REG2_LEN);
     ASSERT_EQ(registry_.groups().size(), 1u);
 
-    // Same address registers again -> address-already-registered guard.
+    const auto group = registry_.groups().front();
+    uint8_t reply[512];
+    for (int age : {1, 5, 6, 10}) {
+        SCOPED_TRACE(age);
+        send_frame(client, build_reg_frame(SRTLA_TYPE_REG1, cid));
+        ASSERT_EQ(pump(kBaseTs + age), 1);
+        ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), SRTLA_TYPE_REG2_LEN);
+        EXPECT_EQ(wire_type(reply, SRTLA_TYPE_REG2_LEN), SRTLA_TYPE_REG2);
+        EXPECT_EQ(std::memcmp(reply, reg2, SRTLA_TYPE_REG2_LEN), 0);
+        ASSERT_EQ(registry_.groups().size(), 1u);
+        EXPECT_EQ(registry_.groups().front(), group);
+        EXPECT_EQ(group->created_at(), kBaseTs);
+        EXPECT_TRUE(group->connections().empty());
+    }
+
+    send_frame(client, {reply, reply + SRTLA_TYPE_REG2_LEN});
+    ASSERT_EQ(pump(kBaseTs + 10), 1);
+    ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), 32);
+    EXPECT_EQ(wire_type(reply, 32), SRTLA_TYPE_REG3);
+    EXPECT_EQ(group->connections().size(), 1u);
+}
+
+TEST_F(RegHandshakeTest, DifferentSenderOrPreviouslyJoinedGetsRegErr) {
+    int client = make_client();
+    auto cid = make_client_id(0x88);
+    auto other = cid;
+    other[SRTLA_ID_LEN / 2 - 1] ^= 1;
     send_frame(client, build_reg_frame(SRTLA_TYPE_REG1, cid));
     ASSERT_EQ(pump(), 1);
+    uint8_t reg2[512];
+    ASSERT_EQ(recv_reply(client, reg2, sizeof(reg2)), SRTLA_TYPE_REG2_LEN);
+    ASSERT_EQ(registry_.groups().size(), 1u);
+    const auto group = registry_.groups().front();
+    uint8_t reply[512];
+    auto expect_refusal = [&](const auto &id) {
+        send_frame(client, build_reg_frame(SRTLA_TYPE_REG1, id));
+        ASSERT_EQ(pump(), 1);
+        ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), 32);
+        EXPECT_EQ(wire_type(reply, 32), SRTLA_TYPE_REG_ERR);
+        ASSERT_EQ(registry_.groups().size(), 1u);
+        EXPECT_EQ(registry_.groups().front(), group);
+    };
+    expect_refusal(other);
+    send_frame(client, {reg2, reg2 + SRTLA_TYPE_REG2_LEN});
+    ASSERT_EQ(pump(), 1);
+    ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), 32);
+    ASSERT_EQ(wire_type(reply, 32), SRTLA_TYPE_REG3);
+    expect_refusal(cid);
+    ASSERT_EQ(group->connections().size(), 1u);
+    group->connections().clear(); // Link lost before the first media packet.
+    expect_refusal(cid);
+    EXPECT_TRUE(group->connections().empty());
+}
 
-    uint8_t reply[64];
-    ssize_t n = recv_reply(client, reply, sizeof(reply));
-    ASSERT_EQ(n, 32) << "REG_ERR is a 2-byte frame padded to 32 bytes";
-    EXPECT_EQ(wire_type(reply, n), SRTLA_TYPE_REG_ERR);
+TEST_F(RegHandshakeTest, ExpiredReg1StartsFreshBeforeNextCleanup) {
+    int client = make_client();
+    const auto request = build_reg_frame(SRTLA_TYPE_REG1, make_client_id(0x88));
+    send_frame(client, request);
+    ASSERT_EQ(pump(), 1);
+    uint8_t original[512], reply[512];
+    ASSERT_EQ(recv_reply(client, original, sizeof(original)), SRTLA_TYPE_REG2_LEN);
+    ASSERT_EQ(registry_.groups().size(), 1u);
+    const auto old = registry_.groups().front();
+    send_frame(client, request);
+    ASSERT_EQ(pump(kBaseTs + 11), 1);
+    ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), SRTLA_TYPE_REG2_LEN);
+    EXPECT_EQ(wire_type(reply, SRTLA_TYPE_REG2_LEN), SRTLA_TYPE_REG2);
+    EXPECT_NE(std::memcmp(original, reply, SRTLA_TYPE_REG2_LEN), 0);
+    ASSERT_EQ(registry_.groups().size(), 1u);
+    EXPECT_NE(registry_.groups().front(), old);
+    EXPECT_EQ(registry_.groups().front()->created_at(), kBaseTs + 11);
+    EXPECT_FALSE(registry_.find_group_by_id(old->id().data()));
+}
 
-    EXPECT_EQ(registry_.groups().size(), 1u)
-        << "a duplicate REG1 must not spawn a second group";
+TEST_F(RegHandshakeTest, LateReg2CannotJoinExpiredPendingGroup) {
+    int client = make_client();
+    send_frame(client, build_reg_frame(SRTLA_TYPE_REG1, make_client_id(0x88)));
+    ASSERT_EQ(pump(), 1);
+    uint8_t reply[512];
+    ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), SRTLA_TYPE_REG2_LEN);
+    send_frame(client, {reply, reply + SRTLA_TYPE_REG2_LEN});
+    ASSERT_EQ(pump(kBaseTs + 11), 1);
+    ASSERT_EQ(recv_reply(client, reply, sizeof(reply)), 32);
+    EXPECT_EQ(wire_type(reply, 32), SRTLA_TYPE_REG_NGP);
+    EXPECT_TRUE(registry_.groups().empty());
 }
 
 // --- Concurrent REG1 from the same sender in one batch -> single group ------
@@ -420,16 +491,17 @@ TEST_F(RegHandshakeTest, ConcurrentReg1SameSourceCreatesSingleGroup) {
     EXPECT_EQ(registry_.groups().size(), 1u)
         << "concurrent REG1 from one source must yield exactly one group";
 
-    // First reply REG2, second reply REG_ERR (address already registered).
+    // The two replies identify exactly the same pending group.
     uint8_t a[512];
     ssize_t na = recv_reply(client, a, sizeof(a));
     ASSERT_EQ(na, SRTLA_TYPE_REG2_LEN);
     EXPECT_EQ(wire_type(a, na), SRTLA_TYPE_REG2);
 
-    uint8_t b[64];
+    uint8_t b[512];
     ssize_t nb = recv_reply(client, b, sizeof(b));
-    ASSERT_EQ(nb, 32);
-    EXPECT_EQ(wire_type(b, nb), SRTLA_TYPE_REG_ERR);
+    ASSERT_EQ(nb, SRTLA_TYPE_REG2_LEN);
+    EXPECT_EQ(wire_type(b, nb), SRTLA_TYPE_REG2);
+    EXPECT_EQ(std::memcmp(a, b, SRTLA_TYPE_REG2_LEN), 0);
 }
 
 // --- REG_NAK (0x9212, CeraLive-only): receiver does not act on inbound ------

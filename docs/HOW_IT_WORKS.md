@@ -89,7 +89,7 @@ The receiver:
 4. Broadcasts SRT ACK/NAK control packets to every connection in the group via
    `sendmmsg`, so a single bad link cannot stall retransmits
 5. Sends SRTLA ACKs to help the sender with load distribution
-6. Pads small control packets to 32 bytes (`src/protocol/pad_sendto.h`) to keep
+6. Pads small SRTLA registration and keepalive replies to 32 bytes (`src/protocol/pad_sendto.h`) to keep
    cellular NAT mappings warm
 7. Throttles registrations per source IP after repeated SRT authentication failures
    (`AUTH_FAIL_*` in `src/receiver_config.h`)
@@ -160,10 +160,16 @@ Sender                                  Receiver
    │                                       │
 ```
 
-A group that completes REG1 but never forwards real SRT data is reaped after
-`PENDING_GROUP_TIMEOUT` (5 s). That targets the "ghost" groups an unauthenticated REG1
-flood leaves behind; a real broadcaster finishes REG2 and starts the SRT handshake in a
-fraction of a second.
+If the first REG2 reply gets lost, the sender can repeat REG1 from the same
+IP address and port with the same Sender ID (the first 128 bytes of the ID).
+While no link has joined, the receiver returns the exact same REG2 through
+second 10 without taking another group slot or restarting the timer. A different
+Sender ID on that endpoint gets REG_ERR. Once a link has joined, use REG2 with
+the full group ID to rejoin, not REG1.
+
+After 10 seconds, even before the next cleanup, a new REG1 starts a fresh
+registration and a late REG2 for the expired group gets REG_NGP. This deadline
+does not shorten the lifetime of a streaming group.
 
 ### Packet Types
 
@@ -204,9 +210,9 @@ Sender                     NAT                      Receiver
    │        (NAT mapping refreshed)                     │
 ```
 
-The receiver pads every control reply smaller than 32 bytes up to 32
+The receiver pads SRTLA keepalive and registration replies smaller than 32 bytes up to 32
 (`pad_sendto`), because some carrier NATs drop tiny UDP frames instead of refreshing
-the mapping.
+the mapping. It never pads ACKs or forwarded SRT datagrams.
 
 ---
 
@@ -220,6 +226,8 @@ irlserver's Rust sender and CERALIVE's `srtla-send-rs` send it.
 The receiver latches `sender_supports_extended_keepalives` on the first such packet
 (`ConnectionStats` in `src/receiver_config.h`) and feeds the telemetry into the quality
 evaluator while it is fresh (`KEEPALIVE_STALENESS_THRESHOLD`, 2 s).
+The window is in thousandths of a packet. The receiver compares `1000 × in_flight`
+with that window for scoring, without changing the raw telemetry or ACK cadence.
 
 Senders that only emit the bare 2-byte or standard 10-byte keepalive (BELABOX, Moblin,
 the Go implementations) work exactly as before: the receiver falls back to its own
@@ -260,6 +268,11 @@ and audio glitches followed. Upstream removed the throttling; this fork inherits
 SRT-level ACK and NAK control packets from the downstream SRT server are broadcast to
 every connection in the group (`src/protocol/srt_handler.cpp`), so a retransmit
 request reaches the sender even if the link that carried the lost packet is stalled.
+
+In the other direction the receiver compares complete SRT NAK datagrams across
+the links of one group. It suppresses exact repeats for 100 ms and allows one
+repeat after that. Each group remembers up to 256 reports. A new report replaces
+one with the oldest acceptance time when full. A forgotten report can pass again.
 
 ---
 
@@ -336,7 +349,7 @@ All values live in `src/receiver_config.h`.
 | `CLEANUP_PERIOD` | 3 s | Housekeeping interval |
 | `CONN_TIMEOUT` | 15 s | Per-connection inactivity timeout |
 | `GROUP_TIMEOUT` | 30 s | Idle group reap timeout |
-| `PENDING_GROUP_TIMEOUT` | 5 s | Reap a group that registered but never sent SRT data |
+| `PENDING_GROUP_TIMEOUT` | 10 s | Reap an empty group that never sent SRT data once its age exceeds this limit |
 | `RECV_ACK_INT` | 10 | Send an SRTLA ACK every N data packets |
 | `KEEPALIVE_PERIOD` | 1 s | Keepalive interval during connection recovery |
 | `RECOVERY_CHANCE_PERIOD` | 5 s | Window for a connection to recover before abandonment |

@@ -21,12 +21,16 @@ For protocol internals and the handshake flow, see [`HOW_IT_WORKS.md`](HOW_IT_WO
 | irlserver/srtla_send | Rust | sender | `pin` `ef95926` | 1 (extended-KA sender) |
 | CERALIVE/srtla-send-rs | Rust | sender | `ref: main` (canonical branch) | 1 (shipping sender) |
 | eerimoq/moblin | Swift | sender (iOS) | `pin` `0ae5294`, exercised via `moblin-mock` | 1 (real-world client) |
-| OpenIRL/srtla-receiver | Shell/C | receiver | `pin` `d8fd677` (srtla_rec component only) | 1 (Docker wrapper) |
+| OpenIRL/srtla | C/C++ | receiver | `pin` `e9ba6a3` (srtla_rec component only) | 1 (Docker wrapper) |
 | e04/go-srtla | Go | receiver | `pin` `8a3b55b` | 2 (Go receiver, minimal) |
 | e04/go-irl | Go | receiver + UI | `pin` `fa9c118` (server mode only) | 2 (Go receiver) |
 | datagutt/moblink-rust | Rust | relay | excluded: WebSocket Moblink protocol, not SRTLA | n/a |
 
 Tier 1 = must pass in CI (the `blocking` pairs). Tier 2 = should pass (`informational`).
+
+The OpenIRL test builds `srtla_rec` from `OpenIRL/srtla`. The separate
+`OpenIRL/srtla-receiver` management stack at `d8fd677812b5706008dd329ba6239429ec5bc51c`
+documents how OpenIRL packages the forwarder. Its revision is not a build input.
 
 Every third-party implementation is addressed by an immutable 40-hex `pin:`; CERALIVE's
 sender uses `ref: main` to follow source development, and the libsrt build default uses
@@ -200,6 +204,40 @@ The matrix in `tests/compat/matrix.yaml` locks the following:
 
 ---
 
+### Timing the stream pairs
+
+`run-matrix.sh` checks the image IDs or local binary hashes, checks for
+occupied ports and creates **stopped** containers before launching `srt-sink`.
+Docker commands have a 30-second timeout with two seconds to exit. No receiver,
+sender or feeder starts before the sink. The deadline is **10,000 ms inclusive**
+from sink startup to the first payload returned by `srt_recv`. It includes
+listener setup, receiver and sender startup, registration and SRT delivery.
+The runner waits for the listening banner and checks each UDP socket with
+`ss` on the shared host network. It requires one socket per port. Local
+owners must match the spawned PID. For containers the runner matches the
+socket inode to the endpoint executable inside the container's PID namespace,
+not the init process or FFmpeg. It checks the same PID, process start ticks
+and inode again before teardown. The wrong-port control also requires port
+5102 to be free. These checks do not restart the clock.
+
+`result.json` records `CLOCK_MONOTONIC` milliseconds for preparation, sink
+startup, launch and readiness observations, first SRT accept, first receive,
+the monitoring window and cleanup. `receive_end_ms` is sampled immediately
+after the receive loop, before socket cleanup, and must cover `monitor_end_ms`.
+`owners` records PID, start ticks and socket inode in that order.
+`sender_ready_ms` means a bound local UDP
+port, not a completed registration. SRT accept is not an SRTLA timestamp.
+The `endpoints` values are Docker image IDs for containers and SHA-256
+hashes for local executables. See the build job for source pins and cache hits.
+Each results upload requires `result.json`. Separate diagnostics uploads
+retain `phases.jsonl` and any unpruned sink log.
+
+A confirmed missing image can skip only a nonblocking check without failing
+it. A silent inspection error is not evidence of a missing image. A
+failed stop, unverifiable exit or image identity, or failed removal cannot
+pass. Run `bash tests/compat/test-pair-timing.sh` for isolated clock and
+cleanup regressions without Docker or network traffic.
+
 ## 5. Receiver-side libsrt behaviour (the srt-patch question)
 
 `srtla_rec` itself links no libsrt: it is a pure UDP relay. The SRT behaviour that
@@ -240,10 +278,12 @@ When a Tier 1 or Tier 2 implementation cuts a new release, update the `pin:` in
 pins in this document directly.
 
 ### Weekly drift job
-`compat-matrix.yml`'s `upstream-drift` job (schedule only, `continue-on-error`) builds
-the informational tier against each implementation's upstream HEAD instead of its pin
-and runs those pairs against our receiver. It reports; it never changes a pin and never
-opens a PR. Someone reads it.
+The informational pairs run the local C sender and CERALIVE's Rust sender
+against `go-srtla` and `go-irl`. Each tier selects images from its pairs,
+so both tiers include the Rust sender. Normal jobs use its resolved commit
+and the receivers' pins. The weekly `upstream-drift` job builds each external
+endpoint at upstream HEAD without restoring cached images. It reports drift
+without blocking merges, changing pins or opening a PR.
 
 ### Adding a new implementation
 1. Add it to `tests/compat/matrix.yaml` with tier, `pin:`, and language, and bump the

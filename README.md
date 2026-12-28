@@ -238,6 +238,18 @@ This checkout is [CERALIVE's](https://github.com/CERALIVE/srtla) fork of
 including the server-refusal behavior described in the metrics section, and
 [`AGENTS.md`](AGENTS.md) for the maintainer contract.
 
+If the first registration reply gets lost, the sender can retry from the same
+address and port with the same Sender ID. Until the first link joins, the receiver
+returns the same group ID for up to 10 seconds from the original request.
+Retries do not restart the timer.
+
+The receiver compares complete loss reports, so two reports with the same first
+128 payload bytes can still request different repairs. It forwards SRT packets
+without padding and pads only short SRTLA keepalive and registration replies.
+It reads the sender's window in thousandths of a packet for link scoring.
+ACKs still cover ten packets per link. See the [D1 exception (2026-12-26)](docs/agents/upstream-provenance.md)
+for the affected files.
+
 ### Receiver only
 
 `cmake --install` puts exactly one binary in `bin/`: `srtla_rec`. The C `srtla_send`
@@ -263,8 +275,9 @@ cmake --build build
 cmake --install build --prefix /usr/local   # installs bin/srtla_rec only
 ```
 
-`build-and-push.yml` publishes `ghcr.io/ceralive/srtla:<sha>` only after all Build
-Check and Static Analysis jobs pass on a `main` push of that exact commit. Manual
+`build-and-push.yml` publishes `ghcr.io/ceralive/srtla:<sha>` only after Build
+Check, Static Analysis and the compatibility matrix's Blocking tier pass on a
+`main` push of that exact commit. The publisher waits up to one hour. Manual
 publishes require the same evidence, and only `main` updates `:latest`. Pull
 requests do not publish. Server images can pull the prebuilt receiver image or
 compile from a pinned ref.
@@ -292,12 +305,17 @@ case advances the receiver's existing cleanup timestamp without sleeping.
 
 ### Compatibility harness
 
+Each tier builds or restores the images needed by its pairs. This includes
+the Rust sender for both informational Go pairs and their weekly drift run.
+
 `tests/compat/` is a Docker-based interop matrix that runs this receiver against the
 ecosystem's senders (BELABOX, irlserver's Rust sender, CERALIVE's Rust sender, a Moblin
 conformance mock) and the CERALIVE sender against the ecosystem's receivers (BELABOX,
 OpenIRL, go-srtla, go-irl). `tests/compat/matrix.yaml` is the single registry of pins and
 pairs; every third-party implementation is addressed by an immutable `pin:`.
-The CERALIVE sender uses `ref: main`; the libsrt registry and build-helper default
+Skipping a blocking pair fails the check, including when an image is missing.
+CI resolves the CERALIVE sender's `ref: main` once and uses the same commit
+for the image cache and source build. The libsrt registry and build-helper default
 use the published `srt-v1.5.7+ceralive.2` tag. Completed A/B documents and evidence
 retain their original branch names and resolved SHAs as historical provenance;
 the hosted-jitter lane also keeps its exact legacy SHA pins.
@@ -336,7 +354,7 @@ the distinct rule version and hash. See [`docs/BENCHMARK-HARNESSES.md`](docs/BEN
 | `build-check.yml` | push / PR to `main` | AMD64 + ARM64 build, `ctest`, receiver-only install |
 | `static-analysis.yml` | push / PR to `main` | `clang-tidy`, the workflow-contract scripts, a test lane |
 | `compat-matrix.yml` | push / PR to `main` / weekly | harness self-test, blocking + informational pairs, pcap replay, upstream drift |
-| `build-and-push.yml` | push to `main` / manual | wait for both same-commit checks before publishing the GHCR image |
+| `build-and-push.yml` | push to `main` / manual | wait for all three same-commit checks before publishing the GHCR image |
 
 `tests/workflow-contracts.sh` pins the shape of the workflows (ccache bounds, permission
 scopes, job graph); `tests/workflow-contracts-negative.sh` proves those assertions bite.

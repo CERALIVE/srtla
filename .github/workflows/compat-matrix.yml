@@ -20,12 +20,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "CMakeLists.txt"
-      - "tests/compat/**"
-      - ".github/workflows/compat-matrix.yml"
-      - ".github/actions/compat-build/**"
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
@@ -73,6 +67,12 @@ jobs:
 
       - name: Validate registry and A/B scenario documents
         run: bash tests/compat/run-matrix.sh --validate-only
+
+      - name: Check missing-image verdicts
+        run: bash tests/compat/test-pair-gate.sh
+
+      - name: Check timed startup and cleanup without containers
+        run: bash tests/compat/test-pair-timing.sh
 
       - name: Recompute the frozen A/B rules against their fixtures
         run: |
@@ -414,12 +414,33 @@ jobs:
       blocking: ${{ steps.gen.outputs.blocking }}
       informational: ${{ steps.gen.outputs.informational }}
       has_informational: ${{ steps.gen.outputs.has_informational }}
+      sender_sha: ${{ steps.sender.outputs.sha }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
       - name: Install PyYAML
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq python3-yaml
+
+      - name: Check sender cache and build identity offline
+        run: bash tests/compat/test-sender-cache.sh
+
+      - name: Resolve the sender branch once for every pair
+        id: sender
+        if: github.event_name != 'schedule'
+        shell: bash
+        run: |
+          sender="$(tests/compat/gen-ci-matrix.sh --images | jq -ce '
+            [.[] | select(.name == "ceralive-srtla-send-rs")] | select(length == 1) | .[0]')"
+          repo="$(jq -er '.repo' <<< "$sender")"
+          branch="$(jq -er '.pin' <<< "$sender")"
+          [[ "$repo" == https://github.com/CERALIVE/srtla-send-rs ]]
+          ref="refs/heads/$branch"
+          resolved="$(GIT_MASTER=1 git ls-remote --exit-code "$repo" "$ref")"
+          sha="${resolved%%$'\t'*}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$resolved" == "$sha"$'\t'"$ref" ]]
+          echo "CERALIVE/srtla-send-rs: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Generate matrix
         id: gen
@@ -488,12 +509,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/compat-images
-          key: compat-images-${{ runner.os }}-amd64-blocking-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
+          key: compat-images-${{ runner.os }}-amd64-blocking-${{ needs.generate-matrix.outputs.sender_sha }}-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
 
       - name: Build helpers and external images
         uses: ./.github/actions/compat-build
         with:
           tier: blocking
+          sender_sha: ${{ needs.generate-matrix.outputs.sender_sha }}
 
       - name: Run compatibility pair
         run: >-
@@ -508,7 +530,17 @@ jobs:
         with:
           name: compat-results-blocking-${{ matrix.sender }}-x-${{ matrix.receiver }}
           path: tests/compat/results/**/result.json
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      - name: Upload blocking diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-blocking-${{ matrix.sender }}-x-${{ matrix.receiver }}
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
+          if-no-files-found: error
 
   # --------------------------------------------------------------------- #
   # Blocking gate — one stable status that fails if any blocking leg       #
@@ -565,12 +597,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/compat-images
-          key: compat-images-${{ runner.os }}-amd64-informational-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
+          key: compat-images-${{ runner.os }}-amd64-informational-${{ needs.generate-matrix.outputs.sender_sha }}-${{ hashFiles('tests/compat/matrix.yaml', 'tests/compat/gen-ci-matrix.sh', 'tests/compat/docker/**', 'tests/compat/moblin-mock/**', '.github/actions/compat-build/**') }}
 
       - name: Build helpers and external images
         uses: ./.github/actions/compat-build
         with:
           tier: informational
+          sender_sha: ${{ needs.generate-matrix.outputs.sender_sha }}
 
       - name: Run compatibility pair
         run: >-
@@ -585,6 +618,16 @@ jobs:
         with:
           name: compat-results-informational-${{ matrix.sender }}-x-${{ matrix.receiver }}
           path: tests/compat/results/**/result.json
+          if-no-files-found: error
+
+      - name: Upload informational diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-informational-${{ matrix.sender }}-x-${{ matrix.receiver }}
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
           if-no-files-found: ignore
 
   # --------------------------------------------------------------------- #
@@ -730,4 +773,14 @@ jobs:
         with:
           name: compat-results-drift
           path: tests/compat/results/**/result.json
+          if-no-files-found: error
+
+      - name: Upload drift diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compat-diagnostics-drift
+          path: |
+            tests/compat/results/**/phases.jsonl
+            tests/compat/results/**/sink.log
           if-no-files-found: ignore
