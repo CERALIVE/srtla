@@ -169,22 +169,6 @@ reg  openirl-receiver   receiver  docker  compat/openirl-receiver    openirl-rec
 reg  go-srtla           receiver  docker  compat/go-srtla            go-srtla              ""
 reg  go-irl             receiver  docker  compat/go-irl              go-irl                ""
 
-# Pair -> tier (mirrors matrix.yaml; used when running a single --pair).
-declare -A PAIR_TIER
-PAIR_TIER["belabox-sender:ours"]=blocking
-PAIR_TIER["irlserver-send:ours"]=blocking
-PAIR_TIER["ceralive-send-rs:ours"]=blocking
-PAIR_TIER["ceralive-send-rs:belabox-receiver"]=blocking
-PAIR_TIER["ceralive-send-rs:openirl-receiver"]=blocking
-PAIR_TIER["moblin-mock:ours"]=blocking
-PAIR_TIER["ours:belabox-receiver"]=blocking
-PAIR_TIER["ours:openirl-receiver"]=blocking
-PAIR_TIER["ours:ours"]=blocking
-PAIR_TIER["ours:go-srtla"]=informational
-PAIR_TIER["ours:go-irl"]=informational
-PAIR_TIER["ceralive-send-rs:go-srtla"]=informational
-PAIR_TIER["ceralive-send-rs:go-irl"]=informational
-
 # Map a matrix.yaml sender/receiver name onto a registry token.
 matrix_to_token() {
   local name="$1" t
@@ -469,41 +453,48 @@ run_pair() {
 # --------------------------------------------------------------------------- #
 # Build the list of (sender,receiver,tier) triples to run.                     #
 # --------------------------------------------------------------------------- #
-declare -a JOBS
-add_job() { JOBS+=("$1|$2|$3"); }
-
-if [[ "$SELECT_BY_NAME" -eq 1 ]]; then
-  s="$(matrix_to_token "$SENDER_NAME")" \
-    || die "unknown matrix sender name '$SENDER_NAME' (see matrix.yaml senders:)"
-  r="$(matrix_to_token "$RECEIVER_NAME")" \
-    || die "unknown matrix receiver name '$RECEIVER_NAME' (see matrix.yaml receivers:)"
-  add_job "$s" "$r" "${PAIR_TIER["$s:$r"]:-blocking}"
-elif [[ -n "$PAIR" ]]; then
+JOBS=()
+if [[ -n "$PAIR" ]]; then
   read -r s r < <(split_pair "$PAIR") \
     || die "could not parse --pair '$PAIR' into known sender x receiver tokens"
-  add_job "$s" "$r" "${PAIR_TIER["$s:$r"]:-blocking}"
-else
-  [[ -f "$MATRIX_YAML" ]] || die "matrix.yaml not found at $MATRIX_YAML"
-  command -v python3 >/dev/null 2>&1 || die "--tier requires python3 (matrix.yaml)"
-  while IFS=$'\t' read -r ms mr mt; do
-    [[ -n "$ms" ]] || continue
-    if [[ "$TIER" != "all" && "$mt" != "$TIER" ]]; then continue; fi
-    st="$(matrix_to_token "$ms")" || { log "SKIP: unknown matrix sender '$ms'"; continue; }
-    rt="$(matrix_to_token "$mr")" || { log "SKIP: unknown matrix receiver '$mr'"; continue; }
-    add_job "$st" "$rt" "$mt"
-  done < <(python3 - "$MATRIX_YAML" <<'PY'
+  SENDER_NAME="${MATRIX[$s]}"
+  RECEIVER_NAME="${MATRIX[$r]}"
+fi
+case "$TIER" in ""|all|blocking|informational) ;; *) die "unknown --tier '$TIER'";; esac
+
+# CI and local tokens must use the same pair tier, even after a registry edit.
+[[ -f "$MATRIX_YAML" ]] || die "matrix.yaml not found at $MATRIX_YAML"
+command -v python3 >/dev/null 2>&1 || die "matrix.yaml requires python3"
+pairs="$(python3 - "$MATRIX_YAML" <<'PY'
 import sys, yaml
 with open(sys.argv[1]) as f:
     m = yaml.safe_load(f)
 for p in (m.get("pairs") or []):
-    print("\t".join([str(p.get("sender","")), str(p.get("receiver","")),
-                     str(p.get("tier",""))]))
+    if p.get("tier") not in ("blocking", "informational"):
+        sys.exit("invalid pair tier")
+    if not all(isinstance(p.get(k), str) and p[k].split() == [p[k]]
+               for k in ("sender", "receiver")):
+        sys.exit("invalid pair")
+    print("\t".join([p["sender"], p["receiver"], p["tier"]]))
 PY
-)
-  [[ "$TIER" == "all" || "$TIER" == "blocking" || "$TIER" == "informational" ]] \
-    || die "unknown --tier '$TIER'"
-fi
+)" || die "could not read matrix pairs"
+while IFS=$'\t' read -r ms mr mt; do
+  [[ -n "$mt" ]] || die "incomplete matrix pair"
+  if [[ -z "$TIER" ]]; then
+    [[ "$ms" == "$SENDER_NAME" && "$mr" == "$RECEIVER_NAME" ]] || continue
+    [[ ${#JOBS[@]} -eq 0 ]] || die "duplicate matrix pair '$ms' x '$mr'"
+  elif [[ "$TIER" != all && "$mt" != "$TIER" ]]; then
+    continue
+  fi
+  if ! st="$(matrix_to_token "$ms")" || ! rt="$(matrix_to_token "$mr")"; then
+    [[ "$mt" == informational ]] || die "unknown blocking pair '$ms' x '$mr'"
+    log "SKIP: unknown informational pair '$ms' x '$mr'"
+    continue
+  fi
+  JOBS+=("$st|$rt|$mt")
+done <<< "$pairs"
 
+[[ -n "$TIER" || ${#JOBS[@]} -gt 0 ]] || die "no matrix pair '$SENDER_NAME' x '$RECEIVER_NAME'"
 [[ ${#JOBS[@]} -gt 0 ]] || die "no pairs to run"
 
 mkdir -p "$RESULTS_DIR"
@@ -518,7 +509,8 @@ for job in "${JOBS[@]}"; do
   run_pair "$s" "$r" "$t"
   case $? in
     0) passed=$((passed + 1)) ;;
-    3) skipped=$((skipped + 1)) ;;
+    3) skipped=$((skipped + 1))
+       if [[ "$t" == blocking ]]; then fail_pairs+=("${s}x${r}"); fi ;;
     *) failed=$((failed + 1)); fail_pairs+=("${s}x${r}") ;;
   esac
 done
@@ -526,8 +518,8 @@ done
 log ""
 log "================ compat matrix summary ================"
 log "  total=${total}  passed=${passed}  failed=${failed}  skipped=${skipped}"
-[[ ${#fail_pairs[@]} -gt 0 ]] && log "  failed pairs: ${fail_pairs[*]}"
+[[ ${#fail_pairs[@]} -gt 0 ]] && log "  failures (including blocking skips): ${fail_pairs[*]}"
 log "  results: ${RESULTS_DIR}/<pair>/result.json"
 log "======================================================="
 
-[[ "$failed" -eq 0 ]] && exit 0 || exit 1
+[[ ${#fail_pairs[@]} -eq 0 ]] && exit 0 || exit 1

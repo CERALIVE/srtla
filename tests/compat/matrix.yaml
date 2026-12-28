@@ -153,20 +153,16 @@ pairs:
   # beyond our own srtla_rec. All basic healthy-stream pairs (scenario=stream, no
   # netem) so they stay unprivileged (impairment/netem lives only in the
   # privileged jobs); tier mirrors the matching `ours -> <receiver>` pair.
-  # `skip_if_missing: true` tracks the harness' existing auto-SKIP when the
-  # sender or receiver image is unbuilt — never a hard failure. No standalone
-  # irlserver srtla_rec exists here (irlserver is sender-only); go-irl/go-srtla
-  # cover Go.
+  # A missing image fails a blocking pair. irlserver also maintains a receiver
+  # (the upstream of ours); only its sender is registered separately here.
   - sender: ceralive-srtla-send-rs
     receiver: belabox-srtla-rec
     tier: blocking
-    skip_if_missing: true
     notes: "Rust fork sender -> oldest-srtla2 BELABOX receiver (backward-compat wire proof)"
 
   - sender: ceralive-srtla-send-rs
     receiver: openirl-receiver
     tier: blocking
-    skip_if_missing: true
     notes: "Rust fork sender -> OpenIRL srtla_rec (SRTLA-path-only image)"
 
   - sender: moblin-mock
@@ -194,9 +190,7 @@ pairs:
     receiver: go-irl
     tier: informational
 
-  # The Rust fork sender vs the Go receivers (see the blocking-tier block above
-  # for the skip_if_missing rationale). Informational to match the receivers'
-  # own tier and the `ours -> go-*` pairs.
+  # Missing images may still skip informational pairs.
   - sender: ceralive-srtla-send-rs
     receiver: go-srtla
     tier: informational

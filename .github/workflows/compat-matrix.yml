@@ -74,6 +74,9 @@ jobs:
       - name: Validate registry and A/B scenario documents
         run: bash tests/compat/run-matrix.sh --validate-only
 
+      - name: Check missing-image verdicts
+        run: bash tests/compat/test-pair-gate.sh
+
       - name: Recompute the frozen A/B rules against their fixtures
         run: |
           python3 tests/compat/lib/ab-verdict.py --selftest
