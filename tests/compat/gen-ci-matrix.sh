@@ -12,7 +12,7 @@
 #   --pairs            (default) emit a GitHub Actions matrix object:
 #                        {"include":[{"sender":..,"receiver":..,"tier":..}, ..]}
 #   --images           emit a JSON array describing the buildable external
-#                      Docker images:
+#                      Docker images needed by the selected pairs:
 #                        [{"name","image","context","dockerfile",
 #                          "build_arg","pin","immutable","repo"}, ..]
 #                      "pin" carries the registry's `pin:` (immutable 40-hex) or
@@ -103,10 +103,6 @@ def token_of(name):
     return TOKEN_ALIAS.get(name, name)
 
 
-def tier_match(entry_tier):
-    return tier == "all" or entry_tier == tier
-
-
 def rel(path):
     return os.path.relpath(path, repo_root)
 
@@ -145,16 +141,14 @@ def first_build_arg(dockerfile):
     return None
 
 
+pairs = [p for p in (matrix.get("pairs") or []) if tier == "all" or p.get("tier") == tier]
 if mode == "pairs":
     include = []
-    for pair in (matrix.get("pairs") or []):
-        ptier = pair.get("tier", "")
-        if not tier_match(ptier):
-            continue
+    for pair in pairs:
         include.append({
             "sender": pair.get("sender", ""),
             "receiver": pair.get("receiver", ""),
-            "tier": ptier,
+            "tier": pair.get("tier", ""),
         })
     json.dump({"include": include}, sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
@@ -164,12 +158,12 @@ if mode == "pairs":
 # the locally-built binary, never a Docker image).
 images = []
 seen = set()
-for section in ("senders", "receivers"):
-    for entry in (matrix.get(section) or []):
+for role in ("sender", "receiver"):
+    # A blocking implementation can also participate in informational pairs.
+    required = {pair[role] for pair in pairs}
+    for entry in (matrix.get(role + "s") or []):
         name = entry.get("name")
-        if not name or name == "ours" or name in seen:
-            continue
-        if not tier_match(entry.get("tier", "")):
+        if not name or name not in required or name == "ours" or name in seen:
             continue
         dockerfile, context = resolve_build(entry.get("build"))
         if not dockerfile or not os.path.isfile(dockerfile):

@@ -240,10 +240,12 @@ When a Tier 1 or Tier 2 implementation cuts a new release, update the `pin:` in
 pins in this document directly.
 
 ### Weekly drift job
-`compat-matrix.yml`'s `upstream-drift` job (schedule only, `continue-on-error`) builds
-the informational tier against each implementation's upstream HEAD instead of its pin
-and runs those pairs against our receiver. It reports; it never changes a pin and never
-opens a PR. Someone reads it.
+The informational pairs run the local C sender and CERALIVE's Rust sender
+against `go-srtla` and `go-irl`. Each tier selects images from its pairs,
+so both tiers include the Rust sender. Normal jobs use its resolved commit
+and the receivers' pins. The weekly `upstream-drift` job builds each external
+endpoint at upstream HEAD without restoring cached images. It reports drift
+without blocking merges, changing pins or opening a PR.
 
 ### Adding a new implementation
 1. Add it to `tests/compat/matrix.yaml` with tier, `pin:`, and language, and bump the

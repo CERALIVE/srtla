@@ -36,6 +36,9 @@ for tier in ("blocking", "informational"):
     sha = "${{ needs.generate-matrix.outputs.sender_sha }}"
     if sha not in cache["key"] or cache.get("restore-keys") or build.get("sender_sha") != sha:
         sys.exit(f"{tier}: cache and build must use the same resolved sender SHA")
+weekly = next(s["with"] for s in jobs["upstream-drift"]["steps"]
+              if s.get("uses") == "./.github/actions/compat-build")
+assert weekly["tier"] == "informational" and weekly["drift"] == "true"
 assert gen["outputs"]["sender_sha"] == "${{ steps.sender.outputs.sha }}"
 resolver = next(s["run"] for s in gen["steps"] if s.get("id") == "sender")
 (tmp / "resolve").write_text(resolver)
@@ -44,6 +47,14 @@ step = next(s for s in action["runs"]["steps"] if s["name"] == "Build external D
 assert step["env"]["SENDER_SHA"] == "${{ inputs.sender_sha }}"
 (tmp / "build").write_text(step["run"].replace("/tmp/compat-images", "$FIXTURE_CACHE"))
 PY
+
+# A sender or receiver may be needed in more than its own implementation tier.
+for tier in blocking informational all; do
+  pairs=$(tests/compat/gen-ci-matrix.sh --pairs --tier "$tier")
+  tests/compat/gen-ci-matrix.sh --images --tier "$tier" | jq -e --argjson pairs "$pairs" '
+    (map(.name) | sort) == ([$pairs.include[] | .sender, .receiver | select(. != "ours")] | unique)
+  '
+done
 
 export remote SENDER_SHA FIXTURE_CACHE="$tmp/cache"
 mkdir "$FIXTURE_CACHE"
@@ -61,6 +72,17 @@ for remote in aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb
   bash -eo pipefail "$tmp/build" > "$tmp/log"
   grep -Fx "load -i $tar" "$tmp/log"
 done
+TIER=informational
+FIXTURE_CACHE="$tmp/info"
+bash -eo pipefail "$tmp/build" > "$tmp/log"
+grep -F -- "--build-arg REF=$remote -t compat/ceralive-send-rs " "$tmp/log"
+tar="$FIXTURE_CACHE/compat_ceralive-send-rs-$remote.tar"
+touch "$tar"
+bash -eo pipefail "$tmp/build" > "$tmp/log"
+grep -Fx "load -i $tar" "$tmp/log"
+DRIFT=true SENDER_SHA='' bash -eo pipefail "$tmp/build" > "$tmp/log"
+grep -F -- '--build-arg REF=cccccccccccccccccccccccccccccccccccccccc -t compat/ceralive-send-rs ' "$tmp/log"
+if grep -E '^(load|save) ' "$tmp/log"; then exit 1; fi
 TIER=blocking
 FIXTURE_CACHE="$tmp/cache"
 SENDER_SHA=main

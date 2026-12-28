@@ -94,6 +94,7 @@ Do not weaken a job to get green, and do not add a workflow that publishes anyth
   (40-hex, third-party, immutable) or `ref:` (a CERALIVE canonical branch or published
   release tag). `validate-matrix.py` enforces the rule and the declared pair
   counts; `gen-ci-matrix.sh` marks each build `immutable: true|false`.
+  Select images by pair endpoints, not implementation tier.
 - A skipped blocking pair fails the gate. Informational image skips stay nonblocking.
 - Resolve the CERALIVE sender branch once per matrix and use that commit for
   both the image cache and the **source build**. This repo consumes no

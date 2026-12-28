@@ -293,6 +293,9 @@ case advances the receiver's existing cleanup timestamp without sleeping.
 
 ### Compatibility harness
 
+Each tier builds or restores the images needed by its pairs. This includes
+the Rust sender for both informational Go pairs and their weekly drift run.
+
 `tests/compat/` is a Docker-based interop matrix that runs this receiver against the
 ecosystem's senders (BELABOX, irlserver's Rust sender, CERALIVE's Rust sender, a Moblin
 conformance mock) and the CERALIVE sender against the ecosystem's receivers (BELABOX,
